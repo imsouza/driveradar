@@ -1,5 +1,6 @@
 'use strict';
 
+const os = require('os');
 const path = require('path');
 const { execFile } = require('child_process');
 
@@ -8,58 +9,72 @@ let cachedProbe = null;
 let cachedAt = 0;
 let inflightPromise = null;
 
-const STATIC_WIN_PROBE_PS1 = [
-  "$ErrorActionPreference = 'SilentlyContinue'",
-  "$gpus = @(Get-CimInstance -ClassName Win32_VideoController -Property Name,AdapterCompatibility,DriverVersion | Select-Object Name,AdapterCompatibility,DriverVersion)",
-  "$regDisplay = @()",
-  "$classPath = 'HKLM:\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}'",
-  "if (Test-Path $classPath) {",
-  "  Get-ChildItem -Path $classPath | Where-Object { $_.PSChildName -match '^\\d{4}$' } | ForEach-Object {",
-  "    $p = Get-ItemProperty -Path $_.PSPath",
-  "    if ($p.DriverDesc -or $p.ProviderName) {",
-  "      $regDisplay += [pscustomobject]@{",
-  "        desc = [string]$p.DriverDesc",
-  "        provider = [string]$p.ProviderName",
-  "        driverVersion = [string]$p.DriverVersion",
-  "        radeonVersion = [string]$p.RadeonSoftwareVersion",
-  "        catalystVersion = [string]$p.Catalyst_Version",
-  "        releaseVersion = [string]$p.ReleaseVersion",
-  "      }",
-  "    }",
-  "  }",
-  "}",
-  "$amdCn = ''",
-  "if (Test-Path 'HKLM:\\SOFTWARE\\AMD\\CN') {",
-  "  $amdCn = [string](Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\AMD\\CN').RadeonSoftwareVersion",
-  "}",
-  "$nt = Get-ItemProperty -Path 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion'",
-  "$hotfixes = @(Get-HotFix | Sort-Object -Property InstalledOn -Descending | Select-Object -First 25 -ExpandProperty HotFixID)",
-  "[pscustomobject]@{",
-  "  gpus = $gpus",
-  "  regDisplay = $regDisplay",
-  "  amdCnVersion = $amdCn",
-  "  win = [pscustomobject]@{",
-  "    productName = [string]$nt.ProductName",
-  "    displayVersion = [string]$nt.DisplayVersion",
-  "    currentBuild = [string]($nt.CurrentBuild, $nt.CurrentBuildNumber | Where-Object { $_ } | Select-Object -First 1)",
-  "    ubr = [string]$nt.UBR",
-  "    hotfixes = $hotfixes",
-  "  }",
-  "} | ConvertTo-Json -Depth 4 -Compress"
-].join('\n');
+// Fast single-line CIM GPU query (no slow Get-HotFix WMI call)
+const FAST_GPU_CIM_PS1 = "$ErrorActionPreference='SilentlyContinue'; $g=@(Get-CimInstance -ClassName Win32_VideoController -Property Name,AdapterCompatibility,DriverVersion,Status | Select-Object Name,AdapterCompatibility,DriverVersion,Status); ConvertTo-Json -InputObject $g -Compress";
 
-function execFileSafe(bin, args, timeoutMs = 6000) {
+function execFileSafe(bin, args, timeoutMs = 4500) {
   return new Promise((resolve) => {
     execFile(
       bin,
       args,
-      { windowsHide: true, timeout: timeoutMs, maxBuffer: 512 * 1024 },
+      { windowsHide: true, timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 },
       (err, stdout) => {
-        if (err) return resolve('');
-        resolve(String(stdout || '').trim());
+        if (err && err.killed) return resolve('');
+        const out = String(stdout || '').trim();
+        if (err && !out) return resolve('');
+        resolve(out);
       }
     );
   });
+}
+
+function winSystemBin(exeName) {
+  if (process.platform !== 'win32') return exeName;
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  return path.join(sysRoot, 'System32', exeName);
+}
+
+function winPowerShellBin() {
+  if (process.platform !== 'win32') return 'powershell.exe';
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  return path.join(sysRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+}
+
+function parseRegQueryBlocks(rawText) {
+  const blocks = [];
+  let current = null;
+  const lines = String(rawText || '').split(/\r?\n/);
+  for (const line of lines) {
+    if (!line.trim()) continue;
+    if (/^HKEY_/i.test(line)) {
+      current = { keyPath: line.trim(), values: {} };
+      blocks.push(current);
+      continue;
+    }
+    if (!current) continue;
+    const m = line.match(/^\s+(.+?)\s{2,}(REG_[A-Z0-9_]+)(?:\s{2,}(.*))?$/);
+    if (!m) continue;
+    const name = m[1].trim();
+    const regType = m[2].trim().toUpperCase();
+    const rawVal = String(m[3] || '').trim();
+    if (regType === 'REG_DWORD' || regType === 'REG_QWORD') {
+      const parsed = /^0x/i.test(rawVal) ? parseInt(rawVal, 16) : parseInt(rawVal, 10);
+      current.values[name] = Number.isFinite(parsed) ? String(parsed) : rawVal;
+    } else {
+      current.values[name] = rawVal;
+    }
+  }
+  return blocks;
+}
+
+function parseCbsHotfixes(rawCbsOut) {
+  const seen = new Set();
+  const matches = String(rawCbsOut || '').match(/KB\d{6,9}/gi) || [];
+  for (let i = matches.length - 1; i >= 0; i -= 1) {
+    seen.add(matches[i].toUpperCase());
+    if (seen.size >= 40) break;
+  }
+  return Array.from(seen);
 }
 
 function normalizeNvidiaWddmToPublic(rawVer) {
@@ -157,30 +172,119 @@ function compareVersionTuples(vendor, installedVer, targetVer) {
   return 0;
 }
 
-function parseProbePayload(rawPayload, nvidiaSmiOut = '') {
+function toArray(val) {
+  if (Array.isArray(val)) return val;
+  if (val && typeof val === 'object') return [val];
+  return [];
+}
+
+function normalizeWindowsProductName(rawName, kernelOsVersion, buildMajor) {
+  const kernelStr = String(kernelOsVersion || '').trim();
+  const regStr = String(rawName || '').trim();
+  if (buildMajor >= 22000) {
+    if (/Windows\s*11/i.test(kernelStr)) return kernelStr;
+    if (/Windows\s*10/i.test(regStr)) return regStr.replace(/Windows\s*10/i, 'Windows 11');
+    return regStr || kernelStr || 'Windows 11';
+  }
+  if (buildMajor >= 10240) {
+    if (/Windows\s*10/i.test(kernelStr)) return kernelStr;
+    return regStr || kernelStr || 'Windows 10';
+  }
+  return regStr || kernelStr || 'Windows';
+}
+
+function parseProbePayload(rawPayload, nvidiaSmiOut = '', envMeta = {}) {
+  const platform = envMeta.platform || process.platform;
+  const osRelease = String(envMeta.osRelease !== undefined ? envMeta.osRelease : (platform === 'win32' ? os.release() : '')).trim();
+  const osVersion = String(envMeta.osVersion !== undefined ? envMeta.osVersion : (platform === 'win32' ? (typeof os.version === 'function' ? os.version() : '') : '')).trim();
+
   const empty = {
     nvidia: { detected: false, version: null, rawWddm: null, name: null },
     amd: { detected: false, version: null, rawWddm: null, name: null },
     intel: { detected: false, version: null, rawWddm: null, name: null },
-    windows: { detected: false, version: null, osBuild: null, displayVersion: null, productName: null, hotfixes: [] }
+    windows: {
+      detected: false,
+      version: null,
+      osBuild: null,
+      buildMajor: 0,
+      editionShort: null,
+      displayVersion: null,
+      productName: null,
+      hotfixes: []
+    }
   };
 
   let data = rawPayload;
   if (typeof rawPayload === 'string') {
     try {
-      data = JSON.parse(rawPayload);
+      data = rawPayload ? JSON.parse(rawPayload) : null;
     } catch (_) {
       data = null;
     }
   }
-  const gpus = Array.isArray(data?.gpus) ? data.gpus : [];
-  const regDisplay = Array.isArray(data?.regDisplay) ? data.regDisplay : [];
+
+  let gpus = toArray(data?.gpus);
+  let regDisplay = toArray(data?.regDisplay);
+  let amdCnVersion = String(data?.amdCnVersion || '').trim();
+  let winObj = data?.win && typeof data.win === 'object' ? { ...data.win } : {};
+
+  // Enrich from native reg.exe outputs when provided in envMeta or rawPayload
+  const regNtBlocks = parseRegQueryBlocks(data?.regNtOut || envMeta.regNtOut || '');
+  if (regNtBlocks.length) {
+    const ntVals = regNtBlocks[0].values;
+    winObj = {
+      productName: winObj.productName || ntVals.ProductName || '',
+      displayVersion: winObj.displayVersion || ntVals.DisplayVersion || ntVals.ReleaseId || '',
+      currentBuild: winObj.currentBuild || ntVals.CurrentBuild || ntVals.CurrentBuildNumber || '',
+      ubr: winObj.ubr !== undefined && winObj.ubr !== '' ? winObj.ubr : (ntVals.UBR !== undefined ? ntVals.UBR : ''),
+      hotfixes: winObj.hotfixes || []
+    };
+  }
+
+  const cbsHotfixes = parseCbsHotfixes(data?.regCbsOut || envMeta.regCbsOut || '');
+  if (cbsHotfixes.length) {
+    const merged = new Set([...(Array.isArray(winObj.hotfixes) ? winObj.hotfixes : []), ...cbsHotfixes]);
+    winObj.hotfixes = Array.from(merged);
+  }
+
+  const regDispBlocks = parseRegQueryBlocks(data?.regDisplayOut || envMeta.regDisplayOut || '');
+  for (const blk of regDispBlocks) {
+    if (!/\\\d{4}$/.test(blk.keyPath)) continue;
+    const v = blk.values;
+    if (v.DriverDesc || v.ProviderName || v.DriverVersion) {
+      regDisplay.push({
+        desc: v.DriverDesc || '',
+        provider: v.ProviderName || '',
+        driverVersion: v.DriverVersion || '',
+        radeonVersion: v.RadeonSoftwareVersion || '',
+        catalystVersion: v.Catalyst_Version || '',
+        releaseVersion: v.ReleaseVersion || ''
+      });
+    }
+  }
+
+  const regAmdCnBlocks = parseRegQueryBlocks(data?.regAmdCnOut || envMeta.regAmdCnOut || '');
+  if (!amdCnVersion && regAmdCnBlocks.length && regAmdCnBlocks[0].values.RadeonSoftwareVersion) {
+    amdCnVersion = regAmdCnBlocks[0].values.RadeonSoftwareVersion;
+  }
+
+  if (data?.psGpuOut || envMeta.psGpuOut) {
+    try {
+      const parsedGpus = JSON.parse(data?.psGpuOut || envMeta.psGpuOut);
+      const arr = toArray(parsedGpus);
+      if (arr.length) gpus = arr;
+    } catch (_) {
+      // Ignore optional PowerShell JSON parse errors; regDisplay + nvidia-smi remain active
+    }
+  }
+
+  const hasCimGpus = gpus.length > 0;
 
   // NVIDIA
   const smi = parseNvidiaSmiOutput(nvidiaSmiOut);
   const nvGpu = gpus.find((g) => /nvidia/i.test(`${g?.Name || ''} ${g?.AdapterCompatibility || ''}`));
   const nvReg = regDisplay.find((r) => /nvidia/i.test(`${r?.desc || ''} ${r?.provider || ''}`));
-  if (smi || nvGpu || nvReg) {
+  if (smi || nvGpu || (!hasCimGpus && nvReg)) {
     const rawWddm = nvGpu?.DriverVersion || nvReg?.driverVersion || null;
     const pubVer = smi?.version || normalizeNvidiaWddmToPublic(rawWddm);
     empty.nvidia = {
@@ -194,9 +298,9 @@ function parseProbePayload(rawPayload, nvidiaSmiOut = '') {
   // AMD
   const amdGpu = gpus.find((g) => /\b(amd|radeon|advanced micro devices)\b/i.test(`${g?.Name || ''} ${g?.AdapterCompatibility || ''}`));
   const amdRegs = regDisplay.filter((r) => /\b(amd|radeon|advanced micro devices|ati)\b/i.test(`${r?.desc || ''} ${r?.provider || ''}`));
-  if (amdGpu || amdRegs.length) {
+  if (amdGpu || (!hasCimGpus && amdRegs.length)) {
     const rawWddm = amdGpu?.DriverVersion || amdRegs[0]?.driverVersion || null;
-    const adrenalinVer = parseAmdAdrenalinVersion(amdRegs, data?.amdCnVersion, rawWddm);
+    const adrenalinVer = parseAmdAdrenalinVersion(amdRegs, amdCnVersion, rawWddm);
     empty.amd = {
       detected: Boolean(adrenalinVer),
       version: adrenalinVer,
@@ -208,7 +312,7 @@ function parseProbePayload(rawPayload, nvidiaSmiOut = '') {
   // Intel
   const intelGpu = gpus.find((g) => /\b(intel|arc|iris|uhd graphics)\b/i.test(`${g?.Name || ''} ${g?.AdapterCompatibility || ''}`));
   const intelReg = regDisplay.find((r) => /\bintel\b/i.test(`${r?.desc || ''} ${r?.provider || ''}`));
-  if (intelGpu || intelReg) {
+  if (intelGpu || (!hasCimGpus && intelReg)) {
     const rawWddm = intelGpu?.DriverVersion || intelReg?.driverVersion || null;
     const intelVer = parseIntelGraphicsVersion(rawWddm);
     empty.intel = {
@@ -219,41 +323,75 @@ function parseProbePayload(rawPayload, nvidiaSmiOut = '') {
     };
   }
 
-  // Windows
-  const win = data?.win;
-  if (win && win.currentBuild) {
-    const osBuild = win.ubr ? `${win.currentBuild}.${win.ubr}` : String(win.currentBuild);
-    const hotfixes = (Array.isArray(win.hotfixes) ? win.hotfixes : [])
+  // Windows (Registry primary + Node kernel os.release()/os.version() guaranteed fallback on win32)
+  let currentBuild = String(winObj.currentBuild || '').trim();
+  if (!currentBuild && platform === 'win32' && osRelease) {
+    const relParts = osRelease.split('.');
+    if (relParts.length >= 3 && /^\d+$/.test(relParts[2])) {
+      currentBuild = relParts[2];
+    }
+  }
+
+  if (currentBuild || platform === 'win32') {
+    const buildMajor = Number(String(currentBuild || '').match(/^\d+/)?.[0] || 0);
+    const editionShort = buildMajor >= 22000 ? 'Win 11' : (buildMajor >= 10240 ? 'Win 10' : 'Windows');
+    const ubrStr = winObj.ubr !== undefined && winObj.ubr !== null ? String(winObj.ubr).trim() : '';
+    const osBuild = currentBuild
+      ? (ubrStr !== '' ? `${currentBuild}.${ubrStr}` : currentBuild)
+      : (osRelease || null);
+    const displayVersion = String(winObj.displayVersion || '').trim() || null;
+    const productName = normalizeWindowsProductName(winObj.productName, osVersion, buildMajor);
+    const hotfixes = (Array.isArray(winObj.hotfixes) ? winObj.hotfixes : [])
       .map((h) => String(h || '').trim().toUpperCase())
       .filter((h) => /^KB\d{5,9}$/.test(h));
+
+    const labelParts = [editionShort];
+    if (displayVersion) labelParts.push(displayVersion);
+    const baseLabel = labelParts.join(' ');
+    const fallbackVer = osBuild ? `${baseLabel} (${osBuild})` : baseLabel;
+
     empty.windows = {
       detected: true,
-      version: hotfixes[0] || `Build ${osBuild}`,
+      version: hotfixes[0] || fallbackVer,
       osBuild,
-      displayVersion: win.displayVersion || null,
-      productName: win.productName || 'Windows',
+      buildMajor,
+      editionShort,
+      displayVersion,
+      productName,
       hotfixes
     };
   }
 
   return {
-    supported: process.platform === 'win32' || Boolean(smi || gpus.length || win?.currentBuild),
-    platform: process.platform,
+    supported: platform === 'win32' || Boolean(smi || gpus.length || empty.windows.detected),
+    platform,
     scannedAt: Date.now(),
     vendors: empty
   };
 }
 
 async function runNvidiaSmi() {
-  const primary = await execFileSafe('nvidia-smi', ['--query-gpu=name,driver_version', '--format=csv,noheader,nounits'], 3500);
+  const args = ['--query-gpu=name,driver_version', '--format=csv,noheader,nounits'];
+  const primary = await execFileSafe('nvidia-smi', args, 3000);
   if (primary) return primary;
   if (process.platform === 'win32') {
-    const sysRoot = process.env.SystemRoot || 'C:\\Windows';
-    const sys32Smi = path.join(sysRoot, 'System32', 'nvidia-smi.exe');
-    const alt = await execFileSafe(sys32Smi, ['--query-gpu=name,driver_version', '--format=csv,noheader,nounits'], 3500);
-    if (alt) return alt;
+    const candidates = [
+      winSystemBin('nvidia-smi.exe'),
+      path.join(process.env.ProgramFiles || 'C:\\Program Files', 'NVIDIA Corporation', 'NVSMI', 'nvidia-smi.exe')
+    ];
+    for (const bin of candidates) {
+      const out = await execFileSafe(bin, args, 3000);
+      if (out) return out;
+    }
   }
   return '';
+}
+
+async function queryRegSafe(args, timeoutMs = 2500) {
+  const sysReg = winSystemBin('reg.exe');
+  const out = await execFileSafe(sysReg, args, timeoutMs);
+  if (out) return out;
+  return execFileSafe('reg.exe', args, timeoutMs);
 }
 
 async function probeInstalledSystem({ force = false } = {}) {
@@ -266,16 +404,28 @@ async function probeInstalledSystem({ force = false } = {}) {
     try {
       if (process.platform !== 'win32') {
         const smiOnly = await runNvidiaSmi();
-        const result = parseProbePayload(null, smiOnly);
+        const result = parseProbePayload(null, smiOnly, { platform: process.platform });
         cachedProbe = result;
         cachedAt = Date.now();
         return result;
       }
-      const [psOut, smiOut] = await Promise.all([
-        execFileSafe('powershell.exe', ['-NoProfile', '-NonInteractive', '-NoLogo', '-Command', STATIC_WIN_PROBE_PS1], 8000),
-        runNvidiaSmi()
+
+      const psBin = winPowerShellBin();
+      const [regNtOut, regCbsOut, regDisplayOut, regAmdCnOut, smiOut, psGpuOut] = await Promise.all([
+        queryRegSafe(['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', '/reg:64'], 2500),
+        queryRegSafe(['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\Packages', '/f', 'KB', '/k', '/reg:64'], 3500),
+        queryRegSafe(['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}', '/s', '/t', 'REG_SZ'], 3000),
+        queryRegSafe(['query', 'HKLM\\SOFTWARE\\AMD\\CN', '/v', 'RadeonSoftwareVersion', '/reg:64'], 2000),
+        runNvidiaSmi(),
+        execFileSafe(psBin, ['-NoProfile', '-NonInteractive', '-NoLogo', '-Command', FAST_GPU_CIM_PS1], 4500)
+          .then((res) => res || execFileSafe('powershell.exe', ['-NoProfile', '-NonInteractive', '-NoLogo', '-Command', FAST_GPU_CIM_PS1], 3500))
       ]);
-      const result = parseProbePayload(psOut, smiOut);
+
+      const result = parseProbePayload(
+        { regNtOut, regCbsOut, regDisplayOut, regAmdCnOut, psGpuOut },
+        smiOut,
+        { platform: process.platform, osRelease: os.release(), osVersion: typeof os.version === 'function' ? os.version() : '' }
+      );
       cachedProbe = result;
       cachedAt = Date.now();
       return result;
@@ -291,8 +441,10 @@ module.exports = {
   compareVersionTuples,
   normalizeNvidiaWddmToPublic,
   parseAmdAdrenalinVersion,
+  parseCbsHotfixes,
   parseIntelGraphicsVersion,
   parseNvidiaSmiOutput,
   parseProbePayload,
+  parseRegQueryBlocks,
   probeInstalledSystem
 };

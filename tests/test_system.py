@@ -1056,7 +1056,7 @@ class SoakMaturityAndSeniorQATests(unittest.TestCase):
     def test_desktop_v140_parity_escalation_and_api_guard_markers(self):
         root = Path(__file__).parents[1]
         pkg = json.loads((root / "desktop/package.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["version"], "1.8.0")
+        self.assertEqual(pkg["version"], "1.8.1")
         main_js = (root / "desktop/src/main.js").read_text(encoding="utf-8")
         preload_js = (root / "desktop/src/preload.js").read_text(encoding="utf-8")
         renderer_js = (root / "desktop/src/renderer/renderer.js").read_text(encoding="utf-8")
@@ -1445,12 +1445,54 @@ class CleanArchitectureSecurityAndVotingQATests(unittest.TestCase):
             { desc: 'AMD Radeon RX 7900 XTX', provider: 'Advanced Micro Devices, Inc.', radeonVersion: '26.11.2' }
           ],
           win: { productName: 'Windows 11 Pro', displayVersion: '24H2', currentBuild: '26300', ubr: '9974', hotfixes: ['KB5132061'] }
-        }, '');
+        }, '', { platform: 'win32', osRelease: '10.0.26300', osVersion: 'Windows 11 Pro' });
         assert.strictEqual(parsed.vendors.nvidia.version, '621.01');
         assert.strictEqual(parsed.vendors.amd.version, '26.11.2');
         assert.strictEqual(parsed.vendors.intel.version, '32.0.101.9175');
+        assert.strictEqual(parsed.vendors.windows.detected, true);
         assert.strictEqual(parsed.vendors.windows.version, 'KB5132061');
         assert.strictEqual(parsed.vendors.windows.osBuild, '26300.9974');
+        assert.strictEqual(parsed.vendors.windows.editionShort, 'Win 11');
+
+        // Pure reg.exe output without PowerShell (simulates PowerShell timeout/restriction)
+        const regNtSample = [
+          'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion',
+          '    ProductName    REG_SZ    Windows 10 Pro',
+          '    DisplayVersion    REG_SZ    25H2',
+          '    CurrentBuild    REG_SZ    26200',
+          '    UBR    REG_DWORD    0x1ea0'
+        ].join('\r\n');
+        const regCbsSample = [
+          'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\Packages\\Package_for_KB5132057~31bf3856ad364e35~amd64~~26200.7840.1.4',
+          'End of search: 1 match(es) found.'
+        ].join('\r\n');
+        const regDispSample = [
+          'HKEY_LOCAL_MACHINE\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}\\0000',
+          '    DriverDesc    REG_SZ    AMD Radeon RX 7800 XT',
+          '    ProviderName    REG_SZ    Advanced Micro Devices, Inc.',
+          '    DriverVersion    REG_SZ    32.0.12033.1030',
+          '    RadeonSoftwareVersion    REG_SZ    26.11.2'
+        ].join('\r\n');
+        const regOnly = probe.parseProbePayload(
+          { regNtOut: regNtSample, regCbsOut: regCbsSample, regDisplayOut: regDispSample },
+          '',
+          { platform: 'win32', osRelease: '10.0.26200', osVersion: 'Windows 10 Pro' }
+        );
+        assert.strictEqual(regOnly.vendors.windows.detected, true);
+        assert.strictEqual(regOnly.vendors.windows.osBuild, '26200.7840');
+        assert.strictEqual(regOnly.vendors.windows.displayVersion, '25H2');
+        assert.strictEqual(regOnly.vendors.windows.editionShort, 'Win 11');
+        assert.strictEqual(regOnly.vendors.windows.productName, 'Windows 11 Pro');
+        assert.ok(regOnly.vendors.windows.hotfixes.includes('KB5132057'));
+        assert.strictEqual(regOnly.vendors.amd.detected, true);
+        assert.strictEqual(regOnly.vendors.amd.version, '26.11.2');
+
+        // Zero-process kernel fallback when all external commands return empty on win32
+        const kernelFallback = probe.parseProbePayload(null, '', { platform: 'win32', osRelease: '10.0.26100', osVersion: 'Windows 11 Home' });
+        assert.strictEqual(kernelFallback.vendors.windows.detected, true);
+        assert.strictEqual(kernelFallback.vendors.windows.osBuild, '26100');
+        assert.strictEqual(kernelFallback.vendors.windows.editionShort, 'Win 11');
+
         assert.strictEqual(probe.compareVersionTuples('nvidia', '621.01', '621.40'), -1);
         assert.strictEqual(probe.compareVersionTuples('intel', '32.0.101.9175', '101.9175'), 0);
 
