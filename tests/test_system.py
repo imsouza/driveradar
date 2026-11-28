@@ -1056,10 +1056,12 @@ class SoakMaturityAndSeniorQATests(unittest.TestCase):
     def test_desktop_v140_parity_escalation_and_api_guard_markers(self):
         root = Path(__file__).parents[1]
         pkg = json.loads((root / "desktop/package.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["version"], "1.6.0")
+        self.assertEqual(pkg["version"], "1.7.0")
         main_js = (root / "desktop/src/main.js").read_text(encoding="utf-8")
         preload_js = (root / "desktop/src/preload.js").read_text(encoding="utf-8")
         renderer_js = (root / "desktop/src/renderer/renderer.js").read_text(encoding="utf-8")
+        desktop_html = (root / "desktop/src/renderer/index.html").read_text(encoding="utf-8")
+        desktop_css = (root / "desktop/src/renderer/styles.css").read_text(encoding="utf-8")
         web_js = (root / "static/js/app.js").read_text(encoding="utf-8")
         for marker in ("settings:validateApi", "notifyEscalation", "notif.escalationTitle", "tray.tagObserve", "setupDownloadManager"):
             self.assertIn(marker, main_js)
@@ -1073,8 +1075,13 @@ class SoakMaturityAndSeniorQATests(unittest.TestCase):
             "signal-mini-grid",
             "populateAboutSourcesList",
             "renderKpiStrip",
+            "renderSidebarVersions",
+            "renderDashboard",
         ):
             self.assertIn(marker, renderer_js)
+        self.assertIn("sidebar-versions", desktop_html)
+        self.assertIn("tab-dashboard", desktop_html)
+        self.assertIn("grid-auto-rows: 1fr", desktop_css)
         for marker in ("SEEN_VERDICTS_KEY", "verdict-change-banner", "soak-meter", "notif.escalationTitle"):
             self.assertIn(marker, web_js)
         self.assertNotIn("publisher(s) ·", web_js)

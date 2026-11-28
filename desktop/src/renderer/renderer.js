@@ -15,6 +15,7 @@ let currentAppInfo = null;
 let activeHistoryVendor = 'all';
 let historySearch = '';
 let activeAlertVendor = 'all';
+let activeDashVendor = 'all';
 let activeAboutSourceFilter = 'all';
 let aboutSourceSearch = '';
 let toastTimer = null;
@@ -93,14 +94,16 @@ function buildDriverVoteBar(vendor, version, initialCommunity) {
   const info = node('div', 'community-info');
   const total = Number(tally.total || 0);
   const summaryText = total === 0
-    ? tr('vote.noVotesYet')
+    ? tr('vote.shortIdle')
     : !tally.quorum_met
       ? tr('vote.formingSample', { count: total })
-      : tr('vote.driverStats', { pct: tally.approval_pct ?? 0, count: total });
-  info.append(node('small', 'community-eyebrow', tr('vote.driverTitle')), node('span', 'community-summary', summaryText));
+      : tr('vote.shortStats', { pct: tally.approval_pct ?? 0, count: total });
+  info.append(node('small', 'community-eyebrow', tr('vote.driverTitle')));
   if (tally.signal === 'warning') {
     const issueLbl = tally.top_issue ? tr(`vote.tag.${tally.top_issue}`) : '';
     info.append(node('span', 'community-warn-pill', tr('vote.communityWarning', { issue: issueLbl })));
+  } else {
+    info.append(node('span', 'community-summary', summaryText));
   }
   const actions = node('div', 'vote-actions');
   const upBtn = node('button', `vote-btn up${myVote?.vote === 'up' ? ' active' : ''}`, `👍 ${tr('vote.stableBtn')} (${tally.up || 0})`);
@@ -118,13 +121,19 @@ function buildDriverVoteBar(vendor, version, initialCommunity) {
   DRIVER_DOWN_TAGS.forEach(([tagCode, lblKey]) => {
     const tBtn = node('button', `vote-tag-btn${myVote?.tag === tagCode ? ' active' : ''}`, tr(lblKey));
     tBtn.type = 'button';
-    tBtn.addEventListener('click', () => submitDesktopVote('driver', targetId, 'down', tagCode));
+    tBtn.addEventListener('click', () => {
+      picker.hidden = true;
+      submitDesktopVote('driver', targetId, 'down', tagCode);
+    });
     pills.append(tBtn);
   });
   picker.append(pills);
   box.append(picker);
 
-  upBtn.addEventListener('click', () => submitDesktopVote('driver', targetId, 'up', 'makes_sense'));
+  upBtn.addEventListener('click', () => {
+    picker.hidden = true;
+    submitDesktopVote('driver', targetId, 'up', 'makes_sense');
+  });
   downBtn.addEventListener('click', () => { picker.hidden = !picker.hidden; });
   return box;
 }
@@ -287,11 +296,13 @@ function localizeSummary(summary, lang) {
 
 function applyStaticLabels() {
   document.documentElement.lang = activeLang();
-  const navMap = { drivers: 'nav.drivers', history: 'nav.history', alerts: 'nav.alerts', settings: 'nav.settings', about: 'nav.about' };
+  const navMap = { drivers: 'nav.drivers', dashboard: 'nav.dashboard', history: 'nav.history', alerts: 'nav.alerts', settings: 'nav.settings', about: 'nav.about' };
   document.querySelectorAll('.nav-item').forEach((btn) => {
     const lbl = btn.querySelector('.nav-label') || btn;
     if (navMap[btn.dataset.tab]) lbl.textContent = tr(navMap[btn.dataset.tab]);
   });
+  const versTitle = $('#sidebar-vers-title');
+  if (versTitle) versTitle.textContent = tr('sidebar.activeVersions');
   $('#btn-refresh').textContent = tr('btn.refresh');
   $('#banner-download').textContent = tr('banner.download');
   $('#banner-install').textContent = tr('banner.install');
@@ -301,6 +312,8 @@ function applyStaticLabels() {
   $('#drivers-subtitle').textContent = tr('drivers.subtitle');
   $('#drivers-tip-title').textContent = tr('drivers.waitTipTitle');
   $('#drivers-tip-body').textContent = tr('drivers.waitTipBody');
+  $('#tab-dashboard h1').textContent = tr('dash.title');
+  $('#dashboard-subtitle').textContent = tr('dash.subtitle');
   $('#tab-history h1').textContent = tr('history.title');
   $('#tab-history .panel-header p').textContent = tr('history.subtitle');
   $('#history-search').placeholder = tr('history.search');
@@ -418,6 +431,68 @@ function renderKpiStrip(data) {
   });
 }
 
+function openCurrentDriverDetails(vendor) {
+  const item = currentData?.drivers?.[vendor];
+  if (!item?.version) return;
+  const ver = item.verification || {};
+  const hist = (currentData?.history?.[vendor] || []).find((h) => h.version === item.version) || {
+    version: item.version,
+    date: item.release_date,
+    channel: item.channel,
+    os_build: item.os_build,
+    file_size: item.file_size,
+    sha256: item.sha256,
+    source_name: item.source_name,
+    official_url: item.official_url,
+    release_notes_url: item.release_notes_url,
+    primary_verified: ver.primary_confirmed,
+    verification: ver,
+    verdict_history: item.verdict_history
+  };
+  openHistoryDialog(vendor, hist, 0);
+}
+
+function renderSidebarVersions(data) {
+  const box = $('#sidebar-versions-box');
+  const list = $('#sidebar-versions');
+  if (!box || !list) return;
+  list.replaceChildren();
+  const enabledVendors = currentSettings?.vendors || { nvidia: true, amd: true, intel: true, windows: true };
+  const selected = Object.keys(LABELS).filter((v) => enabledVendors[v]);
+  if (!selected.length) {
+    box.hidden = true;
+    return;
+  }
+  box.hidden = false;
+  const drivers = data?.drivers || {};
+  const assessments = data?.advisor?.assessments || {};
+  selected.forEach((vendor) => {
+    const drv = drivers[vendor] || {};
+    const assess = assessments[vendor];
+    const riskInfo = resolveRisk(assess);
+    const maturity = assess?.maturity || drv.maturity || {};
+    const isCrit = assess?.status === 'ready' && (riskInfo.level === 'critical' || riskInfo.action === 'do_not_install');
+    const action = isCrit ? 'do_not_install' : (assess?.recommendation?.action || (maturity.in_quarantine ? 'observe' : 'wait'));
+    const rawVer = drv.version || '—';
+    const compactVer = vendor === 'intel' ? rawVer.replace(/^32\.0\./, '') : rawVer;
+
+    const btn = node('button', 'sidebar-ver-item');
+    btn.type = 'button';
+    btn.title = `${LABELS[vendor]} · ${rawVer} (${localizeAction(action)})`;
+    const left = node('span', 'sidebar-ver-left');
+    left.append(node('span', `ver-dot ${action}`), node('span', '', SHORT_LABELS[vendor]));
+    btn.append(left, node('span', 'ver-code', compactVer));
+    btn.addEventListener('click', () => {
+      if (drv.version) {
+        openCurrentDriverDetails(vendor);
+      } else {
+        switchTab('drivers');
+      }
+    });
+    list.append(btn);
+  });
+}
+
 function renderDrivers(data) {
   renderKpiStrip(data);
   const grid = $('#driver-grid');
@@ -451,7 +526,9 @@ function renderDrivers(data) {
     if (item.channel) metaParts.push(localizeChannel(item.channel));
     if (item.os_build) metaParts.push(`Build ${item.os_build}`);
     if (item.file_size) metaParts.push(item.file_size);
-    verRow.append(node('small', '', metaParts.join(' · ')));
+    const metaSmall = node('small', '', metaParts.join(' · '));
+    metaSmall.title = metaParts.join(' · ');
+    verRow.append(metaSmall);
     card.append(verRow);
 
     const meter = node('progress', `meter-progress ${tone}`.trim());
@@ -459,28 +536,16 @@ function renderDrivers(data) {
     meter.value = Math.max(2, score);
     card.append(meter);
 
-    if (item.verdict_change && item.verdict_change.from_action && item.verdict_change.to_action) {
-      const vc = item.verdict_change;
-      const key = vc.escalated ? 'drivers.verdictEscalated' : 'drivers.verdictChanged';
-      card.append(node(
-        'div',
-        `verdict-change-banner${vc.escalated ? ' escalated' : ''}`,
-        tr(key, { from: localizeAction(vc.from_action), to: localizeAction(vc.to_action) })
-      ));
-    }
-
     const conflicts = ver.conflicts || [];
-    if (conflicts.length) {
-      const cBox = node('div', 'conflict-box');
-      cBox.append(node('strong', '', tr('drivers.newerReported', { version: conflicts[0].version })));
-      cBox.append(node('span', '', `${conflicts[0].publisher}: ${conflicts[0].title || ''}`));
-      card.append(cBox);
-    }
-
     const rec = assess?.recommendation;
     const action = isCritical ? 'do_not_install' : (rec?.action || (maturity.in_quarantine ? 'observe' : 'wait'));
-    const vBoxClass = isCritical ? 'verdict-box critical do_not_install' : `verdict-box ${action}${riskInfo.level === 'high' ? ' high' : ''}`;
+    const vBoxClass = isCritical
+      ? 'verdict-box clickable critical do_not_install'
+      : `verdict-box clickable ${action}${riskInfo.level === 'high' ? ' high' : ''}`;
     const vBox = node('div', vBoxClass);
+    if (item.version) {
+      vBox.addEventListener('click', () => openCurrentDriverDetails(vendor));
+    }
     const vTop = node('div', 'verdict-top');
     vTop.append(node('small', '', tr('drivers.rec')));
     const vBadges = node('div', 'verdict-badges');
@@ -495,15 +560,11 @@ function renderDrivers(data) {
     vTop.append(vBadges);
     vBox.append(vTop);
     vBox.append(node('strong', '', localizeAction(action)));
-    vBox.append(node('p', '', rec?.reason || assess?.headline || tr('drivers.waitingReview')));
-    if (isCritical && riskInfo.critical_reasons.length) {
-      const crUl = node('ul', 'critical-reasons-list');
-      riskInfo.critical_reasons.forEach((reason) => crUl.append(node('li', '', reason)));
-      vBox.append(crUl);
-    }
-    if (rec?.target_audience) {
-      vBox.append(node('p', 'target-note', tr('drivers.target', { val: rec.target_audience })));
-    }
+    const reasonText = rec?.reason || assess?.headline || tr('drivers.waitingReview');
+    const copyP = node('p', 'verdict-copy', reasonText);
+    copyP.title = reasonText;
+    vBox.append(copyP);
+
     if (maturity.in_quarantine && !maturity.security_bypass && !isCritical && riskInfo.level !== 'high') {
       const pct = Number(maturity.progress_pct || 25);
       const remHours = Math.max(1, Math.round(Number(maturity.remaining_hours || 48)));
@@ -514,59 +575,22 @@ function renderDrivers(data) {
       bar.value = pct;
       soakWrap.append(bar);
       vBox.append(soakWrap);
+    } else if (item.verdict_change && item.verdict_change.from_action && item.verdict_change.to_action) {
+      const vc = item.verdict_change;
+      const key = vc.escalated ? 'drivers.verdictEscalated' : 'drivers.verdictChanged';
+      vBox.append(node(
+        'div',
+        `verdict-change-banner${vc.escalated ? ' escalated' : ''}`,
+        tr(key, { from: localizeAction(vc.from_action), to: localizeAction(vc.to_action) })
+      ));
+    } else if (isCritical && riskInfo.critical_reasons.length) {
+      vBox.append(node('div', 'verdict-foot-note critical', tr('drivers.criticalCountHint', { count: riskInfo.critical_reasons.length })));
+    } else if (conflicts.length) {
+      vBox.append(node('div', 'verdict-foot-note conflict', `⚡ ${tr('drivers.newerReported', { version: conflicts[0].version })}`));
+    } else {
+      vBox.append(node('div', 'verdict-foot-note', tr('drivers.crossCountHint', { count: (ver.agreements || []).length })));
     }
     card.append(vBox);
-
-    if (assess?.summary || (ver.agreements || []).length) {
-      const details = node('details');
-      details.append(node('summary', '', tr('drivers.summaryToggle', { count: (ver.agreements || []).length })));
-      if (assess?.summary) details.append(node('p', '', assess.summary));
-
-      const signalGroups = [
-        [tr('drivers.highlights'), assess?.highlights || [], 'highlights'],
-        [tr('drivers.positives'), assess?.positive_signals || [], 'positives'],
-        [tr('drivers.risks'), assess?.risk_signals || [], 'risks'],
-        [tr('drivers.watch'), assess?.watch_items || [], 'watch']
-      ].filter(([, arr]) => arr.some((entry) => entry?.text));
-      if (signalGroups.length) {
-        const sGrid = node('div', 'signal-mini-grid');
-        signalGroups.forEach(([title, arr, cls]) => {
-          const box = node('div', `signal-mini-box ${cls}`);
-          box.append(node('small', '', title));
-          const ul = node('ul');
-          arr.forEach((entry) => {
-            if (entry?.text) ul.append(node('li', '', entry.text));
-          });
-          box.append(ul);
-          sGrid.append(box);
-        });
-        details.append(sGrid);
-      }
-
-      if ((ver.breakdown || []).length) {
-        const bList = node('ul', 'breakdown-list');
-        ver.breakdown.forEach((step) => {
-          const li = node('li');
-          li.append(node('span', '', localizeBreakdownStep(step)));
-          const sign = step.delta > 0 ? `+${step.delta}` : String(step.delta);
-          li.append(node('span', `breakdown-delta ${step.kind || 'neutral'}`, `${sign} pts`));
-          bList.append(li);
-        });
-        details.append(bList);
-      }
-
-      const chips = node('div', 'chips');
-      (ver.agreements || []).forEach((ag) => {
-        const label = ag.publisher || ag.source_name || 'Source';
-        const btn = node('button', `chip-btn ${ag.tier === 'primary' ? 'primary' : ''}`, label);
-        btn.type = 'button';
-        btn.title = ag.title || label;
-        btn.addEventListener('click', () => window.driveRadar.openExternal(ag.url));
-        chips.append(btn);
-      });
-      details.append(chips);
-      card.append(details);
-    }
 
     if (item.version) {
       card.append(buildDriverVoteBar(vendor, item.version, item.community));
@@ -591,23 +615,7 @@ function renderDrivers(data) {
     if (item.version) {
       const btn = node('button', 'btn-outline', tr('drivers.details'));
       btn.type = 'button';
-      btn.addEventListener('click', () => {
-        const hist = (currentData?.history?.[vendor] || []).find((h) => h.version === item.version) || {
-          version: item.version,
-          date: item.release_date,
-          channel: item.channel,
-          os_build: item.os_build,
-          file_size: item.file_size,
-          sha256: item.sha256,
-          source_name: item.source_name,
-          official_url: item.official_url,
-          release_notes_url: item.release_notes_url,
-          primary_verified: ver.primary_confirmed,
-          verification: ver,
-          verdict_history: item.verdict_history
-        };
-        openHistoryDialog(vendor, hist, 0);
-      });
+      btn.addEventListener('click', () => openCurrentDriverDetails(vendor));
       foot.append(btn);
     }
     card.append(foot);
@@ -737,19 +745,71 @@ function populateDialog(vendor, item, isLoading) {
     });
   }
 
+  const isLiveCurrent = item.version && item.version === currentData?.drivers?.[vendor]?.version;
+  const liveAssess = isLiveCurrent ? localizeAssessment(currentData?.advisor?.assessments?.[vendor], lang) : null;
+  if (liveAssess && !rs) {
+    const lRisk = resolveRisk(liveAssess);
+    const lCrit = lRisk.level === 'critical' || lRisk.action === 'do_not_install';
+    const lAct = lCrit ? 'do_not_install' : (liveAssess.recommendation?.action || 'wait');
+    const lBox = node('div', lCrit ? 'verdict-box critical do_not_install' : `verdict-box ${lAct}${lRisk.level === 'high' ? ' high' : ''}`);
+    lBox.append(node('strong', '', localizeAction(lAct)), node('p', '', liveAssess.recommendation?.reason || liveAssess.summary || ''));
+    if (lCrit && lRisk.critical_reasons.length) {
+      const crUl = node('ul', 'critical-reasons-list');
+      lRisk.critical_reasons.forEach((r) => crUl.append(node('li', '', r)));
+      lBox.append(crUl);
+    }
+    body.append(lBox);
+  }
+  if (liveAssess) {
+    const signalGroups = [
+      [tr('drivers.highlights'), liveAssess.highlights || [], 'highlights'],
+      [tr('drivers.positives'), liveAssess.positive_signals || [], 'positives'],
+      [tr('drivers.risks'), liveAssess.risk_signals || [], 'risks'],
+      [tr('drivers.watch'), liveAssess.watch_items || [], 'watch']
+    ].filter(([, arr]) => arr.some((entry) => entry?.text));
+    if (signalGroups.length) {
+      const sGrid = node('div', 'signal-mini-grid');
+      signalGroups.forEach(([title, arr, cls]) => {
+        const box = node('div', `signal-mini-box ${cls}`);
+        box.append(node('small', '', title));
+        const ul = node('ul');
+        arr.forEach((entry) => {
+          if (entry?.text) ul.append(node('li', '', entry.text));
+        });
+        box.append(ul);
+        sGrid.append(box);
+      });
+      body.append(sGrid);
+    }
+  }
+
   const verSnap = item.verification || (item.version === currentData?.drivers?.[vendor]?.version ? currentData?.drivers?.[vendor]?.verification : null);
-  if (verSnap && (verSnap.breakdown || []).length) {
+  if (verSnap && ((verSnap.breakdown || []).length || (verSnap.agreements || []).length)) {
     const crossSec = node('div', 'dialog-section');
     crossSec.append(node('h3', '', tr('dialog.crossover')));
-    const bList = node('ul', 'breakdown-list');
-    verSnap.breakdown.forEach((step) => {
-      const li = node('li');
-      li.append(node('span', '', localizeBreakdownStep(step)));
-      const sign = step.delta > 0 ? `+${step.delta}` : String(step.delta);
-      li.append(node('span', `breakdown-delta ${step.kind || 'neutral'}`, `${sign} pts`));
-      bList.append(li);
-    });
-    crossSec.append(bList);
+    if ((verSnap.breakdown || []).length) {
+      const bList = node('ul', 'breakdown-list');
+      verSnap.breakdown.forEach((step) => {
+        const li = node('li');
+        li.append(node('span', '', localizeBreakdownStep(step)));
+        const sign = step.delta > 0 ? `+${step.delta}` : String(step.delta);
+        li.append(node('span', `breakdown-delta ${step.kind || 'neutral'}`, `${sign} pts`));
+        bList.append(li);
+      });
+      crossSec.append(bList);
+    }
+    if ((verSnap.agreements || []).length) {
+      const chips = node('div', 'chips');
+      verSnap.agreements.forEach((ag) => {
+        const label = ag.publisher || ag.source_name || 'Source';
+        const btn = node('button', `chip-btn ${ag.tier === 'primary' ? 'primary' : ''}`, `${label} ↗`);
+        btn.type = 'button';
+        btn.title = ag.title || label;
+        btn.addEventListener('click', () => window.driveRadar.openExternal(ag.url));
+        chips.append(btn);
+      });
+      crossSec.append(chips);
+    }
     body.append(crossSec);
   }
 
@@ -842,6 +902,424 @@ async function openHistoryDialog(vendor, item) {
   }
 }
 
+const SVG_NS = 'http://www.w3.org/2000/svg';
+
+function svgNode(tag, attrs = {}, text = null) {
+  const el = document.createElementNS(SVG_NS, tag);
+  Object.entries(attrs).forEach(([k, v]) => {
+    if (v !== undefined && v !== null) el.setAttribute(k, String(v));
+  });
+  if (text !== null && text !== undefined) el.textContent = String(text);
+  return el;
+}
+
+function renderDashboard(data) {
+  const filtersEl = $('#dash-filters');
+  const root = $('#dashboard-container');
+  if (!root || !filtersEl) return;
+  filtersEl.replaceChildren();
+  root.replaceChildren();
+  if (!data) return;
+
+  const enabledVendors = currentSettings?.vendors || { nvidia: true, amd: true, intel: true, windows: true };
+  const baseVendors = Object.keys(LABELS).filter((v) => enabledVendors[v]);
+  const activePool = baseVendors.length ? baseVendors : Object.keys(LABELS);
+
+  [['all', tr('history.all')], ...activePool.map((v) => [v, SHORT_LABELS[v]])].forEach(([key, label]) => {
+    const btn = node('button', `filter-pill ${activeDashVendor === key ? 'active' : ''}`, label);
+    btn.type = 'button';
+    btn.addEventListener('click', () => {
+      activeDashVendor = key;
+      renderDashboard(currentData);
+    });
+    filtersEl.append(btn);
+  });
+
+  const targetVendors = activeDashVendor === 'all' || !activePool.includes(activeDashVendor)
+    ? activePool
+    : [activeDashVendor];
+
+  const assessments = data.advisor?.assessments || {};
+  const history = data.history || {};
+  const alerts = (data.security_alerts || []).filter((a) => (
+    activeDashVendor === 'all' || !(a.vendors || []).length || (a.vendors || []).includes(activeDashVendor)
+  ));
+  const sources = data.source_audit?.sources || [];
+
+  // 1. Compute real KPIs
+  let curRiskSum = 0;
+  let curCritCount = 0;
+  targetVendors.forEach((v) => {
+    const r = resolveRisk(assessments[v]);
+    curRiskSum += r.score;
+    if (r.level === 'critical' || r.action === 'do_not_install') curCritCount += 1;
+  });
+  const meanRisk = targetVendors.length ? Math.round(curRiskSum / targetVendors.length) : 0;
+
+  let totalIssues = 0;
+  let totalFixes = 0;
+  let analyzedCount = 0;
+  let nonCritCount = 0;
+  targetVendors.forEach((v) => {
+    (history[v] || []).forEach((entry) => {
+      const rs = entry.release_summary;
+      if (!rs) return;
+      analyzedCount += 1;
+      const r = resolveRisk(rs);
+      if (r.level !== 'critical' && r.action !== 'do_not_install') nonCritCount += 1;
+      totalIssues += (rs.known_issues || []).length + (rs.critical_reasons || []).length;
+      totalFixes += (rs.fixed_issues || []).length;
+    });
+  });
+  const safePct = analyzedCount ? Math.round((nonCritCount / analyzedCount) * 100) : 100;
+
+  const reachableSources = sources.filter((s) => s.status === 'reachable');
+  const latencies = reachableSources.map((s) => Number(s.latency_ms || 0)).filter((n) => n > 0).sort((a, b) => a - b);
+  const medianLatency = latencies.length ? latencies[Math.floor(latencies.length / 2)] : 0;
+  const upPct = sources.length ? Math.round((reachableSources.length / sources.length) * 100) : 0;
+
+  const kpiRow = node('div', 'kpi-strip');
+  [
+    [tr('dash.kpiRisk'), `${meanRisk}/100`, tr('dash.kpiRiskSub', { crit: curCritCount })],
+    [tr('dash.kpiIssues'), String(totalIssues), tr('dash.kpiIssuesSub', { fixed: totalFixes })],
+    [tr('dash.kpiSafeRate'), `${safePct}%`, tr('dash.kpiSafeRateSub', { total: analyzedCount })],
+    [tr('dash.kpiLatency'), `${medianLatency} ms`, tr('dash.kpiLatencySub', { up: reachableSources.length, total: sources.length, pct: upPct })]
+  ].forEach(([eyebrow, val, sub]) => {
+    const c = node('div', 'kpi-card');
+    c.append(node('small', '', eyebrow), node('strong', '', val), node('span', '', sub));
+    kpiRow.append(c);
+  });
+  root.append(kpiRow);
+
+  // 2. Hero SVG Multi-Line Chart: Risk Score Evolution (0-100)
+  const trendCard = node('section', 'dash-card');
+  const trendHead = node('div', 'dash-card-head');
+  const trendTitles = node('div');
+  trendTitles.append(node('h2', '', tr('dash.riskTrendTitle')), node('p', '', tr('dash.riskTrendSub')));
+  const trendLegend = node('div', 'chart-legend');
+  targetVendors.forEach((v) => {
+    const li = node('span', 'legend-item');
+    li.append(node('span', `legend-swatch ${v}`), document.createTextNode(SHORT_LABELS[v]));
+    trendLegend.append(li);
+  });
+  trendHead.append(trendTitles, trendLegend);
+  trendCard.append(trendHead);
+
+  const svgW = 760;
+  const svgH = 195;
+  const padL = 36;
+  const padR = 18;
+  const padT = 14;
+  const padB = 28;
+  const plotW = svgW - padL - padR;
+  const plotH = svgH - padT - padB;
+  const yForRisk = (val) => padT + plotH - (Math.max(0, Math.min(100, val)) / 100) * plotH;
+
+  const trendSvg = svgNode('svg', { viewBox: `0 0 ${svgW} ${svgH}`, class: 'svg-chart', role: 'img' });
+  [0, 25, 55, 80, 100].forEach((lvl) => {
+    const y = yForRisk(lvl);
+    const cls = lvl === 80 ? 'svg-thresh-crit' : lvl === 55 ? 'svg-thresh-high' : 'svg-grid-line';
+    trendSvg.append(
+      svgNode('line', { x1: padL, y1: y, x2: svgW - padR, y2: y, class: cls }),
+      svgNode('text', { x: padL - 6, y: y + 3, 'text-anchor': 'end', class: 'svg-axis-label' }, String(lvl))
+    );
+  });
+
+  let anySeries = false;
+  targetVendors.forEach((vendor) => {
+    const curVer = data.drivers?.[vendor]?.version;
+    const rawItems = (history[vendor] || []).slice(0, 8).reverse();
+    const series = rawItems.map((entry) => {
+      const useLive = entry.version === curVer && assessments[vendor]?.status === 'ready';
+      const r = useLive ? resolveRisk(assessments[vendor]) : (entry.release_summary ? resolveRisk(entry.release_summary) : null);
+      return r ? { entry, score: r.score, level: r.level } : null;
+    }).filter(Boolean);
+    if (!series.length) return;
+    anySeries = true;
+
+    const pts = series.map((pt, idx) => {
+      const x = series.length === 1 ? padL + plotW / 2 : padL + (idx / (series.length - 1)) * plotW;
+      const y = yForRisk(pt.score);
+      return { ...pt, x, y };
+    });
+
+    if (pts.length > 1) {
+      trendSvg.append(svgNode('polyline', {
+        points: pts.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' '),
+        class: `svg-line-${vendor}`
+      }));
+    }
+    pts.forEach((p, idx) => {
+      const circle = svgNode('circle', {
+        cx: p.x.toFixed(1),
+        cy: p.y.toFixed(1),
+        r: 4.6,
+        class: `svg-dot-${vendor}`
+      });
+      circle.append(svgNode('title', {}, `${LABELS[vendor]} ${p.entry.version} (${p.entry.date || ''}) — ${p.score}/100`));
+      circle.addEventListener('click', () => openHistoryDialog(vendor, p.entry, idx));
+      trendSvg.append(circle);
+      if (targetVendors.length === 1 || idx === pts.length - 1 || idx === 0) {
+        const shortVer = vendor === 'intel' ? String(p.entry.version || '').replace(/^32\.0\./, '') : String(p.entry.version || '');
+        trendSvg.append(svgNode('text', {
+          x: p.x.toFixed(1),
+          y: svgH - 7,
+          'text-anchor': idx === 0 ? 'start' : idx === pts.length - 1 ? 'end' : 'middle',
+          class: 'svg-axis-label'
+        }, shortVer));
+      }
+    });
+  });
+
+  if (anySeries) {
+    trendCard.append(trendSvg);
+  } else {
+    trendCard.append(node('p', 'about-lead', tr('dash.emptyChart')));
+  }
+  root.append(trendCard);
+
+  // 3. Middle 2-Column Bento: Known Issues vs Fixes Bar Chart + Severity Donut & Defect Taxonomy
+  const midGrid = node('div', 'dash-grid-2');
+
+  const barCard = node('section', 'dash-card');
+  const barHead = node('div', 'dash-card-head');
+  const barTitles = node('div');
+  barTitles.append(node('h2', '', tr('dash.issuesChartTitle')), node('p', '', tr('dash.issuesChartSub')));
+  const barLegend = node('div', 'chart-legend');
+  const legErr = node('span', 'legend-item');
+  legErr.append(node('span', 'legend-swatch err'), document.createTextNode(tr('dash.legendIssues')));
+  const legFix = node('span', 'legend-item');
+  legFix.append(node('span', 'legend-swatch fix'), document.createTextNode(tr('dash.legendFixes')));
+  barLegend.append(legErr, legFix);
+  barHead.append(barTitles, barLegend);
+  barCard.append(barHead);
+
+  const enrichedReleases = [];
+  targetVendors.forEach((v) => {
+    (history[v] || []).forEach((entry) => {
+      if (!entry.release_summary) return;
+      const rs = entry.release_summary;
+      const errs = (rs.known_issues || []).length + (rs.critical_reasons || []).length;
+      const fixes = (rs.fixed_issues || []).length;
+      enrichedReleases.push({
+        vendor: v,
+        entry,
+        date: entry.date || '',
+        label: v === 'intel' ? String(entry.version || '').replace(/^32\.0\./, '') : String(entry.version || ''),
+        errs,
+        fixes
+      });
+    });
+  });
+  enrichedReleases.sort((a, b) => String(a.date).localeCompare(String(b.date)));
+  const recentBars = enrichedReleases.slice(-8);
+
+  if (recentBars.length) {
+    const bw = 420;
+    const bh = 185;
+    const bPadB = 28;
+    const bPadT = 18;
+    const bPlotH = bh - bPadT - bPadB;
+    const maxVal = Math.max(4, ...recentBars.map((r) => Math.max(r.errs, r.fixes)));
+    const barSvg = svgNode('svg', { viewBox: `0 0 ${bw} ${bh}`, class: 'svg-chart', role: 'img' });
+    barSvg.append(svgNode('line', { x1: 12, y1: bh - bPadB, x2: bw - 12, y2: bh - bPadB, class: 'svg-grid-line' }));
+    const slotW = (bw - 24) / recentBars.length;
+    recentBars.forEach((item, idx) => {
+      const cx = 12 + idx * slotW + slotW / 2;
+      const colW = Math.min(13, slotW * 0.32);
+      const errH = (item.errs / maxVal) * bPlotH;
+      const fixH = (item.fixes / maxVal) * bPlotH;
+      const errY = bh - bPadB - errH;
+      const fixY = bh - bPadB - fixH;
+
+      const rErr = svgNode('rect', { x: (cx - colW - 1.5).toFixed(1), y: errY.toFixed(1), width: colW, height: Math.max(2, errH).toFixed(1), rx: 2.5, class: 'svg-bar-err' });
+      rErr.append(svgNode('title', {}, `${SHORT_LABELS[item.vendor]} ${item.entry.version}: ${item.errs} ${tr('dash.legendIssues')}`));
+      const rFix = svgNode('rect', { x: (cx + 1.5).toFixed(1), y: fixY.toFixed(1), width: colW, height: Math.max(2, fixH).toFixed(1), rx: 2.5, class: 'svg-bar-fix' });
+      rFix.append(svgNode('title', {}, `${SHORT_LABELS[item.vendor]} ${item.entry.version}: ${item.fixes} ${tr('dash.legendFixes')}`));
+      barSvg.append(rErr, rFix);
+      if (item.errs > 0) {
+        barSvg.append(svgNode('text', { x: (cx - colW / 2 - 1.5).toFixed(1), y: (errY - 3).toFixed(1), 'text-anchor': 'middle', class: 'svg-val-label' }, String(item.errs)));
+      }
+      if (item.fixes > 0) {
+        barSvg.append(svgNode('text', { x: (cx + colW / 2 + 1.5).toFixed(1), y: (fixY - 3).toFixed(1), 'text-anchor': 'middle', class: 'svg-val-label' }, String(item.fixes)));
+      }
+      barSvg.append(svgNode('text', { x: cx.toFixed(1), y: bh - 9, 'text-anchor': 'middle', class: 'svg-axis-label' }, item.label.slice(0, 9)));
+    });
+    barCard.append(barSvg);
+  } else {
+    barCard.append(node('p', 'about-lead', tr('dash.emptyChart')));
+  }
+  midGrid.append(barCard);
+
+  // Right Card: Donut + Defect Categories
+  const taxCard = node('section', 'dash-card');
+  const taxHead = node('div', 'dash-card-head');
+  const taxTitles = node('div');
+  taxTitles.append(node('h2', '', tr('dash.taxonomyTitle')), node('p', '', tr('dash.taxonomySub')));
+  taxHead.append(taxTitles);
+  taxCard.append(taxHead);
+
+  const sevCounts = { critical: 0, high: 0, medium: 0, low: 0 };
+  alerts.forEach((a) => {
+    const s = String(a.severity || 'info').toLowerCase();
+    if (s === 'critical') sevCounts.critical += 1;
+    else if (s === 'high') sevCounts.high += 1;
+    else if (s === 'medium') sevCounts.medium += 1;
+    else sevCounts.low += 1;
+  });
+  targetVendors.forEach((v) => {
+    const r = resolveRisk(assessments[v]);
+    if (r.level === 'critical') sevCounts.critical += 1;
+    else if (r.level === 'high') sevCounts.high += 1;
+    else if (r.level === 'moderate') sevCounts.medium += 1;
+    else sevCounts.low += 1;
+  });
+  const totalEvents = Math.max(1, sevCounts.critical + sevCounts.high + sevCounts.medium + sevCounts.low);
+
+  const split = node('div', 'taxonomy-split');
+  const donutWrap = node('div', 'donut-wrap');
+  const donutSvg = svgNode('svg', { viewBox: '0 0 128 128', width: 118, height: 118, role: 'img' });
+  const radius = 46;
+  const circum = 2 * Math.PI * radius;
+  donutSvg.append(svgNode('circle', { cx: 64, cy: 64, r: radius, fill: 'none', stroke: 'var(--line)', 'stroke-width': 13 }));
+  let offsetAcc = 0;
+  [
+    ['critical', 'var(--red)', sevCounts.critical],
+    ['high', 'var(--amber)', sevCounts.high],
+    ['medium', 'var(--blue)', sevCounts.medium],
+    ['low', 'var(--teal)', sevCounts.low]
+  ].forEach(([, strokeCol, cnt]) => {
+    if (cnt <= 0) return;
+    const segLen = (cnt / totalEvents) * circum;
+    donutSvg.append(svgNode('circle', {
+      cx: 64,
+      cy: 64,
+      r: radius,
+      fill: 'none',
+      stroke: strokeCol,
+      'stroke-width': 13,
+      'stroke-dasharray': `${segLen.toFixed(2)} ${(circum - segLen).toFixed(2)}`,
+      'stroke-dashoffset': (-offsetAcc).toFixed(2),
+      transform: 'rotate(-90 64 64)'
+    }));
+    offsetAcc += segLen;
+  });
+  donutSvg.append(
+    svgNode('text', { x: 64, y: 62, 'text-anchor': 'middle', class: 'svg-val-label', 'font-size': '15' }, String(sevCounts.critical + sevCounts.high + sevCounts.medium + sevCounts.low)),
+    svgNode('text', { x: 64, y: 76, 'text-anchor': 'middle', class: 'svg-axis-label' }, tr('dash.donutCenter'))
+  );
+  const dLeg = node('div', 'donut-legend');
+  dLeg.append(
+    node('span', '', `${tr('sev.critical')}: ${sevCounts.critical}`),
+    node('span', '', `${tr('sev.high')}: ${sevCounts.high}`),
+    node('span', '', `${tr('sev.medium')}: ${sevCounts.medium}`)
+  );
+  donutWrap.append(donutSvg, dLeg);
+
+  const catCounts = {
+    system_crash: 0,
+    regression: 0,
+    hotfix_pending: 0,
+    hardware_damage: 0,
+    preview_channel: 0,
+    security_fix: 0
+  };
+  targetVendors.forEach((v) => {
+    (assessments[v]?.risk_assessment?.categories || []).forEach((c) => {
+      if (catCounts[c] !== undefined) catCounts[c] += 2;
+    });
+    (history[v] || []).forEach((h) => {
+      const text = [...(h.release_summary?.known_issues || []), ...(h.release_summary?.critical_reasons || [])].join(' ').toLowerCase();
+      if (/black screen|tela preta|bsod|boot loop|crash|freeze/.test(text)) catCounts.system_crash += 1;
+      if (/fps|stutter|flicker|corrupt|bug|issue|regress/.test(text)) catCounts.regression += 1;
+      if (/ssd|wear|overheat|voltage|hardware/.test(text)) catCounts.hardware_damage += 1;
+      if (/hotfix/.test(text)) catCounts.hotfix_pending += 1;
+      if (/preview|beta|optional/.test(String(h.channel || '').toLowerCase())) catCounts.preview_channel += 1;
+      if ((h.release_summary?.fixed_issues || []).some((f) => /cve-|security|vulnerab/i.test(f))) catCounts.security_fix += 1;
+    });
+  });
+
+  const catList = node('div', 'cat-list');
+  const maxCat = Math.max(1, ...Object.values(catCounts));
+  Object.entries(catCounts)
+    .sort((a, b) => b[1] - a[1])
+    .slice(0, 5)
+    .forEach(([catKey, cnt]) => {
+      const row = node('div', 'cat-row');
+      const head = node('div', 'cat-row-head');
+      head.append(node('span', '', tr(`dash.cat.${catKey}`)), node('strong', '', String(cnt)));
+      const prog = node('progress', `meter-progress ${catKey === 'system_crash' || catKey === 'hardware_damage' ? 'low' : catKey === 'security_fix' ? '' : 'medium'}`.trim());
+      prog.max = maxCat;
+      prog.value = Math.max(0, cnt);
+      row.append(head, prog);
+      catList.append(row);
+    });
+
+  split.append(donutWrap, catList);
+  taxCard.append(split);
+  midGrid.append(taxCard);
+  root.append(midGrid);
+
+  // 4. Bottom 2-Column Bento: Vendor Reliability Scorecard + Crossover Network Tier Health
+  const botGrid = node('div', 'dash-grid-2');
+
+  const scCard = node('section', 'dash-card');
+  const scHead = node('div', 'dash-card-head');
+  const scTitles = node('div');
+  scTitles.append(node('h2', '', tr('dash.scorecardTitle')), node('p', '', tr('dash.scorecardSub')));
+  scHead.append(scTitles);
+  scCard.append(scHead);
+  const scList = node('div', 'scorecard-list');
+  activePool.forEach((v) => {
+    const hArr = (history[v] || []).filter((x) => x.release_summary);
+    const avgR = hArr.length
+      ? Math.round(hArr.reduce((s, x) => s + resolveRisk(x.release_summary).score, 0) / hArr.length)
+      : resolveRisk(assessments[v]).score;
+    const vErrs = hArr.reduce((s, x) => s + (x.release_summary?.known_issues || []).length, 0);
+    const vFixes = hArr.reduce((s, x) => s + (x.release_summary?.fixed_issues || []).length, 0);
+    const curRisk = resolveRisk(assessments[v]);
+
+    const row = node('div', 'scorecard-row');
+    row.append(node('strong', '', SHORT_LABELS[v]));
+    const metrics = node('div', 'scorecard-metrics');
+    metrics.append(
+      node('span', '', `${tr('dash.avgRiskCol')}: ${avgR}/100`),
+      node('span', 'metric-err', `${vErrs} ${tr('dash.legendIssues').toLowerCase()}`),
+      node('span', 'metric-fix', `${vFixes} ${tr('dash.legendFixes').toLowerCase()}`)
+    );
+    row.append(metrics, node('span', `risk-pill risk-${curRisk.level}`, `${curRisk.score}/100`));
+    scList.append(row);
+  });
+  scCard.append(scList);
+  botGrid.append(scCard);
+
+  const netCard = node('section', 'dash-card');
+  const netHead = node('div', 'dash-card-head');
+  const netTitles = node('div');
+  netTitles.append(node('h2', '', tr('dash.networkTitle')), node('p', '', tr('dash.networkSub')));
+  netHead.append(netTitles);
+  netCard.append(netHead);
+  const netList = node('div', 'cat-list');
+  ['primary', 'authority', 'specialist', 'community'].forEach((tier) => {
+    const tSrc = sources.filter((s) => String(s.tier || '').toLowerCase() === tier);
+    if (!tSrc.length) return;
+    const tUp = tSrc.filter((s) => s.status === 'reachable');
+    const avgMs = tUp.length ? Math.round(tUp.reduce((s, x) => s + Number(x.latency_ms || 0), 0) / tUp.length) : 0;
+    const pct = Math.round((tUp.length / tSrc.length) * 100);
+    const row = node('div', 'cat-row');
+    const head = node('div', 'cat-row-head');
+    head.append(node('span', '', `${tr(`about.tier.${tier}`)} (${tUp.length}/${tSrc.length})`), node('strong', '', `${avgMs} ms · ${pct}%`));
+    const prog = node('progress', `meter-progress ${pct >= 85 ? '' : pct >= 60 ? 'medium' : 'low'}`.trim());
+    prog.max = 100;
+    prog.value = Math.max(2, pct);
+    row.append(head, prog);
+    netList.append(row);
+  });
+  netCard.append(netList);
+  botGrid.append(netCard);
+  root.append(botGrid);
+}
+
 function renderAlerts(data) {
   const alerts = data?.security_alerts || [];
   const filters = $('#alert-filters');
@@ -916,7 +1394,10 @@ async function updateSetting(partial) {
     renderSettings();
     renderAbout();
   } else {
+    updateNavBadges(currentData);
+    renderSidebarVersions(currentData);
     renderDrivers(currentData);
+    renderDashboard(currentData);
     renderAbout();
   }
   showSaveToast();
@@ -1409,9 +1890,11 @@ function renderUpdaterBanner(status) {
 function renderAll(data) {
   currentData = data;
   renderSyncMeta(data);
+  renderSidebarVersions(data);
   if (!data) return;
   updateNavBadges(data);
   renderDrivers(data);
+  renderDashboard(data);
   renderHistory(data);
   renderAlerts(data);
   renderAbout();

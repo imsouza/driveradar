@@ -14,16 +14,21 @@
         <span class="brand-dot" aria-hidden="true"></span>
         <div>
           <strong>DriveRadar</strong>
-          <small id="app-version">v1.6.0</small>
+          <small id="app-version">v1.7.0</small>
         </div>
       </div>
       <nav class="nav-list" aria-label="Navegação">
         <button class="nav-item active" data-tab="drivers" type="button"><span class="nav-label">Drivers</span><span class="nav-badge" id="badge-drivers" hidden></span></button>
+        <button class="nav-item" data-tab="dashboard" type="button"><span class="nav-label">Dashboard</span></button>
         <button class="nav-item" data-tab="history" type="button"><span class="nav-label">Histórico</span><span class="nav-badge" id="badge-history" hidden></span></button>
         <button class="nav-item" data-tab="alerts" type="button"><span class="nav-label">Alertas</span><span class="nav-badge" id="badge-alerts" hidden></span></button>
         <button class="nav-item" data-tab="settings" type="button"><span class="nav-label">Configurações</span></button>
         <button class="nav-item" data-tab="about" type="button"><span class="nav-label">Sobre</span><span class="nav-badge" id="badge-about" hidden></span></button>
       </nav>
+      <div class="sidebar-versions-box" id="sidebar-versions-box">
+        <small class="sidebar-sec-title" id="sidebar-vers-title">VERSÕES MONITORADAS</small>
+        <div class="sidebar-vers-list" id="sidebar-versions"></div>
+      </div>
       <div class="sidebar-footer">
         <div class="sync-meta">
           <span class="status-dot" id="sync-dot"></span>
@@ -74,6 +79,19 @@
             <span id="drivers-tip-body">Lançamentos recentes permanecem Em Observação por 96h (sem selo verde prematuro) enquanto o sistema monitora relatos pós-lançamento. Se surgir falha grave a qualquer hora, o alerta muda imediatamente para Crítico.</span>
           </p>
           <div class="driver-grid" id="driver-grid"></div>
+        </section>
+
+        <section class="tab-panel" id="tab-dashboard" hidden>
+          <header class="panel-header">
+            <div>
+              <h1>Dashboard de Telemetria</h1>
+              <p id="dashboard-subtitle">Evolução histórica de riscos, balanço de erros vs. correções e saúde das fontes.</p>
+            </div>
+          </header>
+          <div class="toolbar">
+            <div class="filter-pills" id="dash-filters"></div>
+          </div>
+          <div class="dash-layout" id="dashboard-container"></div>
         </section>
 
         <section class="tab-panel" id="tab-history" hidden>
