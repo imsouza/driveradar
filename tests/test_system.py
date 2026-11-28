@@ -120,6 +120,8 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(release["version"], "KB5121003")
         self.assertEqual(release["release_date"], "2026-08-11")
         self.assertEqual(release["os_build"], "26200.9168")
+        self.assertEqual(release["build_kb_map"]["26200.9168"], "KB5121003")
+        self.assertEqual(release["branch_latest"]["26200"]["kb"], "KB5121003")
 
     def test_release_notes_section_parser_strips_toc_and_extracts_fixes(self):
         sample = """
@@ -1056,7 +1058,7 @@ class SoakMaturityAndSeniorQATests(unittest.TestCase):
     def test_desktop_v140_parity_escalation_and_api_guard_markers(self):
         root = Path(__file__).parents[1]
         pkg = json.loads((root / "desktop/package.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["version"], "1.8.2")
+        self.assertEqual(pkg["version"], "1.8.3")
         main_js = (root / "desktop/src/main.js").read_text(encoding="utf-8")
         preload_js = (root / "desktop/src/preload.js").read_text(encoding="utf-8")
         renderer_js = (root / "desktop/src/renderer/renderer.js").read_text(encoding="utf-8")
@@ -1486,6 +1488,36 @@ class CleanArchitectureSecurityAndVotingQATests(unittest.TestCase):
         assert.ok(regOnly.vendors.windows.hotfixes.includes('KB5132057'));
         assert.strictEqual(regOnly.vendors.amd.detected, true);
         assert.strictEqual(regOnly.vendors.amd.version, '26.11.2');
+
+        // RollupFix + Windows Update History COM title KB extraction (excludes .NET KBs)
+        const rollupSample = [
+          'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\Packages\\Package_for_RollupFix~31bf3856ad364e35~amd64~~26100.9974.1.8',
+          '    InstallLocation    REG_SZ    \\\\?\\C:\\WINDOWS\\CbsTemp\\Windows11.0-KB5132061-x64'
+        ].join('\r\n');
+        const psWuSample = JSON.stringify({
+          gpus: [],
+          wuTitles: [
+            '2026-11 Cumulative Update for .NET Framework 3.5 and 4.8.1 (KB5049622)',
+            '2026-11 Cumulative Update for Windows 11 Version 24H2 (KB5132061)'
+          ]
+        });
+        const rollupParsed = probe.parseProbePayload(
+          {
+            regNtOut: [
+              'HKEY_LOCAL_MACHINE\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion',
+              '    ProductName    REG_SZ    Windows 10 Pro',
+              '    DisplayVersion    REG_SZ    24H2',
+              '    CurrentBuild    REG_SZ    26100',
+              '    UBR    REG_DWORD    0x26f6'
+            ].join('\r\n'),
+            regRollupOut: rollupSample,
+            psGpuOut: psWuSample
+          },
+          '',
+          { platform: 'win32', osRelease: '10.0.26100', osVersion: 'Windows 11 Pro' }
+        );
+        assert.strictEqual(rollupParsed.vendors.windows.activeKb, 'KB5132061');
+        assert.strictEqual(rollupParsed.vendors.windows.version, 'KB5132061');
 
         // Zero-process kernel fallback when all external commands return empty on win32
         const kernelFallback = probe.parseProbePayload(null, '', { platform: 'win32', osRelease: '10.0.26100', osVersion: 'Windows 11 Home' });

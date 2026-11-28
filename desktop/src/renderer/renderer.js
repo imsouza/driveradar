@@ -509,54 +509,95 @@ function evaluateInstalledVendor(vendor, data) {
   let cmp = null;
 
   if (vendor === 'windows') {
+    sidebarLabel = SHORT_LABELS.windows;
     const editionShort = hw.editionShort || 'Windows';
     const dispVer = hw.displayVersion || '';
-    sidebarLabel = dispVer ? `${editionShort} ${dispVer}` : editionShort;
-
+    const buildMap = drv.build_kb_map || {};
+    const branchLatestMap = drv.branch_latest || {};
     const hotfixes = hw.hotfixes || [];
     const allKnown = [
       ...(drv.version ? [{ version: drv.version, os_build: drv.os_build, isCurrent: true }] : []),
       ...histList
     ];
-    const matchedKb = allKnown.find((entry) => entry.version && hotfixes.includes(String(entry.version).toUpperCase()))
-      || allKnown.find((entry) => entry.os_build && hw.osBuild && entry.os_build === hw.osBuild);
 
-    if (matchedKb) {
-      installedVer = matchedKb.version;
-      compactInstalled = matchedKb.version;
-      cardVer = dispVer ? `${dispVer} · ${matchedKb.version}` : (hw.osBuild ? `${matchedKb.version} (${hw.osBuild})` : matchedKb.version);
-      histMatch = histList.find((h) => h.version === matchedKb.version) || null;
+    const catalogKb = (hw.osBuild && buildMap[hw.osBuild]) ? String(buildMap[hw.osBuild]).toUpperCase() : null;
+    const exactBuildEntry = allKnown.find((entry) => entry.os_build && hw.osBuild && entry.os_build === hw.osBuild);
+    const ubrPart = hw.osBuild && hw.osBuild.includes('.') ? hw.osBuild.split('.')[1] : '';
+    const sameWaveEntry = (!catalogKb && !exactBuildEntry && ubrPart && hw.buildMajor >= 26100)
+      ? allKnown.find((entry) => entry.os_build && String(entry.os_build).endsWith(`.${ubrPart}`))
+      : null;
+    const hotfixMatchedEntry = allKnown.find((entry) => entry.version && hotfixes.includes(String(entry.version).toUpperCase()));
+
+    const resolvedKb = catalogKb
+      || exactBuildEntry?.version
+      || hw.activeKb
+      || sameWaveEntry?.version
+      || hotfixMatchedEntry?.version
+      || hotfixes[0]
+      || null;
+
+    if (resolvedKb) {
+      installedVer = resolvedKb;
+      compactInstalled = resolvedKb;
+      cardVer = resolvedKb;
+      histMatch = histList.find((h) => String(h.version || '').toUpperCase() === resolvedKb.toUpperCase()) || null;
     } else if (hw.osBuild) {
       installedVer = `Build ${hw.osBuild}`;
       compactInstalled = hw.osBuild;
-      const prefix = hw.buildMajor > 0 && hw.buildMajor < 22000
-        ? sidebarLabel
-        : (dispVer || editionShort);
-      cardVer = `${prefix} (${hw.osBuild})`;
+      cardVer = hw.osBuild;
     } else {
       compactInstalled = dispVer || editionShort;
-      cardVer = sidebarLabel;
+      cardVer = compactInstalled;
     }
 
-    // Windows 10 machine vs Windows 11 catalog: report Win 10 cleanly without false Win 11 KB prompts
-    if (hw.buildMajor > 0 && hw.buildMajor < 22000) {
+    const branchKey = hw.buildMajor ? String(hw.buildMajor) : '';
+    const branchLatest = branchKey ? branchLatestMap[branchKey] : null;
+    const headlineBranch = String(drv.os_build || '').split('.')[0];
+
+    if (branchLatest && branchKey && branchKey !== headlineBranch && String(branchLatest.kb || '').toUpperCase() !== String(drv.version || '').toUpperCase()) {
+      const branchCmp = (hw.osBuild && branchLatest.os_build)
+        ? cmpVersion('windows', hw.osBuild, branchLatest.os_build)
+        : (resolvedKb && branchLatest.kb && resolvedKb.toUpperCase() === String(branchLatest.kb).toUpperCase() ? 0 : -1);
+      const branchHist = histList.find((h) => h.version === branchLatest.kb) || null;
+      const branchRisk = branchHist?.release_summary ? resolveRisk(branchHist.release_summary) : null;
+      const branchCrit = branchRisk && (branchRisk.level === 'critical' || branchRisk.action === 'do_not_install');
+      const instHistRisk = histMatch?.release_summary ? resolveRisk(histMatch.release_summary) : null;
+      const instCrit = instHistRisk && (instHistRisk.level === 'critical' || instHistRisk.action === 'do_not_install');
+      const winMeta = `${hw.productName || editionShort}${dispVer ? ` ${dispVer}` : ''}${hw.osBuild ? ` · Build ${hw.osBuild}` : ''}`;
+      const winBase = {
+        detected: true,
+        sidebarLabel,
+        displayVer: compactInstalled,
+        cardVer,
+        fullVer: `${winMeta} · ${installedVer}`,
+        deviceName: hw.productName || editionShort,
+        histMatch
+      };
+      if (instCrit) return { ...winBase, tone: 'critical', statusText: tr('local.critInstalled') };
+      if (branchCmp !== null && branchCmp >= 0) return { ...winBase, tone: 'install', statusText: tr('local.upToDateSafe') };
+      if (branchCrit) return { ...winBase, tone: 'observe', statusText: tr('local.keepCurrentCrit') };
+      return { ...winBase, tone: 'install', statusText: tr('local.updateSafe', { ver: branchLatest.kb }) };
+    }
+
+    if (hw.buildMajor > 0 && hw.buildMajor < 22000 && !branchLatest) {
       return {
         detected: true,
         sidebarLabel,
         displayVer: compactInstalled,
         cardVer,
-        fullVer: `${hw.productName || sidebarLabel}${hw.osBuild ? ` · Build ${hw.osBuild}` : ''}`,
-        deviceName: hw.productName || sidebarLabel,
+        fullVer: `${hw.productName || editionShort}${dispVer ? ` ${dispVer}` : ''}${hw.osBuild ? ` · Build ${hw.osBuild}` : ''} · ${installedVer}`,
+        deviceName: hw.productName || editionShort,
         tone: 'install',
         statusText: tr('local.win10Active'),
-        histMatch: null
+        histMatch
       };
     }
 
+    const targetWinBuild = (branchLatest && branchLatest.os_build) ? branchLatest.os_build : drv.os_build;
     if (drv.version && installedVer.toUpperCase() === String(drv.version).toUpperCase()) {
       cmp = 0;
-    } else if (hw.osBuild && drv.os_build) {
-      cmp = cmpVersion('windows', hw.osBuild, drv.os_build);
+    } else if (hw.osBuild && targetWinBuild) {
+      cmp = cmpVersion('windows', hw.osBuild, targetWinBuild);
     } else if (/^KB/i.test(installedVer) && /^KB/i.test(drv.version || '')) {
       cmp = cmpVersion('windows', installedVer, drv.version);
     }

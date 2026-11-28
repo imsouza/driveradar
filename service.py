@@ -526,9 +526,20 @@ class StateStore:
                     },
                     vendor=vendor,
                 )
+                prev_rel = state["releases"].get(vendor, {}) if isinstance(state["releases"].get(vendor), dict) else {}
                 if persisted:
-                    state["releases"][vendor] = persisted
-                    existing_by_ver[persisted["version"]] = persisted
+                    if vendor == "windows":
+                        bmap = release.get("build_kb_map") or prev_rel.get("build_kb_map")
+                        blatest = release.get("branch_latest") or prev_rel.get("branch_latest")
+                        if isinstance(bmap, dict) and bmap:
+                            persisted["build_kb_map"] = bmap
+                        if isinstance(blatest, dict) and blatest:
+                            persisted["branch_latest"] = blatest
+                    state["releases"][vendor] = copy.deepcopy(persisted)
+                    hist_item = copy.deepcopy(persisted)
+                    hist_item.pop("build_kb_map", None)
+                    hist_item.pop("branch_latest", None)
+                    existing_by_ver[persisted["version"]] = hist_item
 
                 # Enrich matching historical entries with newly discovered official metadata.
                 for recent in release.get("recent_releases") or []:
@@ -736,6 +747,11 @@ class DriveRadarService:
                 },
             }
             item["reference_link" if vendor == "windows" else "download_link"] = item["official_url"]
+            if vendor == "windows":
+                if isinstance(persisted.get("build_kb_map"), dict) and persisted["build_kb_map"]:
+                    item["build_kb_map"] = persisted["build_kb_map"]
+                if isinstance(persisted.get("branch_latest"), dict) and persisted["branch_latest"]:
+                    item["branch_latest"] = persisted["branch_latest"]
             drivers[vendor] = item
         configured = len(SOURCES)
         return {
@@ -893,6 +909,12 @@ class DriveRadarService:
             }
             if vendor == "windows":
                 drivers[vendor]["reference_link"] = drivers[vendor]["official_url"]
+                bmap = live.get("build_kb_map") or persisted.get("build_kb_map")
+                blatest = live.get("branch_latest") or persisted.get("branch_latest")
+                if isinstance(bmap, dict) and bmap:
+                    drivers[vendor]["build_kb_map"] = bmap
+                if isinstance(blatest, dict) and blatest:
+                    drivers[vendor]["branch_latest"] = blatest
             else:
                 drivers[vendor]["download_link"] = drivers[vendor]["official_url"]
 

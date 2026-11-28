@@ -1173,6 +1173,8 @@ class UpdateMonitor:
         soup = self._get_soup(source_url)
 
         branch_by_build: dict[str, str] = {}
+        build_kb_map: dict[str, str] = {}
+        branch_latest: dict[str, dict[str, str]] = {}
         recent_releases: list[dict[str, Any]] = []
         sibling_versions: list[str] = []
         seen_kbs: set[str] = set()
@@ -1181,6 +1183,18 @@ class UpdateMonitor:
         for row in soup.find_all("tr"):
             cells = [cell.get_text(" ", strip=True) for cell in row.find_all(["th", "td"])]
             row_text = " | ".join(cells)
+            kb_any = re.search(r"\b(KB\d{6,8})\b", row_text)
+            bld_any = re.search(r"\b(2\d{4}\.\d+)\b", row_text)
+            if kb_any and bld_any:
+                b_str = bld_any.group(1)
+                k_str = kb_any.group(1)
+                if b_str not in build_kb_map:
+                    build_kb_map[b_str] = k_str
+                b_major = b_str.split(".")[0]
+                prev_branch = branch_latest.get(b_major)
+                if prev_branch is None or parse_version_tuple("windows", b_str) > parse_version_tuple("windows", prev_branch["os_build"]):
+                    branch_latest[b_major] = {"kb": k_str, "os_build": b_str}
+
             if "General Availability Channel" not in row_text:
                 continue
             kb_match = re.search(r"\b(KB\d{7})\b", row_text)
@@ -1189,9 +1203,9 @@ class UpdateMonitor:
                 continue
             kb = kb_match.group(1)
             rel_date = date_match.group(1)
-            build_match = re.search(r"\b(2[4-9]\d{3}\.\d+)\b", row_text)
+            build_match = re.search(r"\b(2\d{4}\.\d+)\b", row_text)
             os_build = build_match.group(1) if build_match else None
-            win_ver_match = re.match(r"^(2[3-9]H[12])\b", cells[0] if cells else "")
+            win_ver_match = re.match(r"^(2[2-9]H[12])\b", cells[0] if cells else "")
             win_ver = win_ver_match.group(1) if win_ver_match else None
             if win_ver and os_build:
                 branch_by_build[os_build.split(".")[0]] = win_ver
@@ -1214,7 +1228,7 @@ class UpdateMonitor:
             elif win_ver and kb != current["version"] and kb not in sibling_versions:
                 # Track other active GA servicing branches (e.g. 26H1 KB5132265) so they are not flagged as newer conflicts.
                 sibling_versions.append(kb)
-            if kb not in seen_kbs:
+            if kb not in seen_kbs and len(recent_releases) < 15:
                 seen_kbs.add(kb)
                 recent_releases.append({
                     "version": kb,
@@ -1224,11 +1238,28 @@ class UpdateMonitor:
                     "official_url": kb_url,
                     "release_notes_url": kb_url,
                 })
-                if len(recent_releases) >= 15:
-                    break
 
         if current is None:
             raise ValueError("Current Windows GA update row not found")
+
+        # Enrich build_kb_map with official Windows 10 servicing builds (1904x.xxxx -> KBxxxxxxx)
+        try:
+            win10_soup = self._get_soup("https://learn.microsoft.com/en-us/windows/release-health/release-information")
+            for row in win10_soup.find_all("tr"):
+                row_text = " | ".join(cell.get_text(" ", strip=True) for cell in row.find_all(["th", "td"]))
+                kb_10 = re.search(r"\b(KB\d{6,8})\b", row_text)
+                bld_10 = re.search(r"\b(1904\d\.\d+)\b", row_text)
+                if kb_10 and bld_10:
+                    b_str = bld_10.group(1)
+                    k_str = kb_10.group(1)
+                    if b_str not in build_kb_map:
+                        build_kb_map[b_str] = k_str
+                    b_major = b_str.split(".")[0]
+                    prev_branch = branch_latest.get(b_major)
+                    if prev_branch is None or parse_version_tuple("windows", b_str) > parse_version_tuple("windows", prev_branch["os_build"]):
+                        branch_latest[b_major] = {"kb": k_str, "os_build": b_str}
+        except Exception as exc:
+            LOGGER.debug("Optional Windows 10 build map fetch skipped: %s", type(exc).__name__)
 
         notes_url = current["official_url"]
         notes_text = ""
@@ -1247,6 +1278,8 @@ class UpdateMonitor:
             "os_build": current["os_build"],
             "windows_version": current["windows_version"],
             "sibling_versions": sibling_versions,
+            "build_kb_map": build_kb_map,
+            "branch_latest": branch_latest,
             "file_size": None,
             "sha256": None,
             "date_delta_days": None,

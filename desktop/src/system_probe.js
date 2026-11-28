@@ -9,8 +9,16 @@ let cachedProbe = null;
 let cachedAt = 0;
 let inflightPromise = null;
 
-// Fast single-line CIM GPU query (no slow Get-HotFix WMI call)
-const FAST_GPU_CIM_PS1 = "$ErrorActionPreference='SilentlyContinue'; $g=@(Get-CimInstance -ClassName Win32_VideoController -Property Name,AdapterCompatibility,DriverVersion,Status | Select-Object Name,AdapterCompatibility,DriverVersion,Status); ConvertTo-Json -InputObject $g -Compress";
+// Fast single-line CIM GPU + Windows Update History COM query (zero slow Get-HotFix WMI calls)
+const FAST_GPU_AND_WU_PS1 = [
+  "$ErrorActionPreference='SilentlyContinue'",
+  "$g=@(Get-CimInstance -ClassName Win32_VideoController -Property Name,AdapterCompatibility,DriverVersion,Status | Select-Object Name,AdapterCompatibility,DriverVersion,Status)",
+  "$wu=@()",
+  "try { $s=New-Object -ComObject Microsoft.Update.Session; $h=$s.CreateUpdateSearcher().QueryHistory(0,60); foreach($e in $h){ if($e.Title -match 'KB\\d{6,9}'){ $wu += [string]$e.Title } } } catch {}",
+  "ConvertTo-Json -InputObject ([pscustomobject]@{ gpus=$g; wuTitles=$wu }) -Depth 3 -Compress"
+].join('; ');
+
+const NON_OS_KB_RE = /\.net\b|defender|intelligence|malicious|mal-intencionado|malveillant|malintencionado|servicing stack|pilha de manuten|silverlight|office|edge|webview/i;
 
 function execFileSafe(bin, args, timeoutMs = 4500) {
   return new Promise((resolve) => {
@@ -75,6 +83,84 @@ function parseCbsHotfixes(rawCbsOut) {
     if (seen.size >= 40) break;
   }
   return Array.from(seen);
+}
+
+function resolveLocalActiveWindowsKb({ currentBuild, ubr, osBuild, regCbsOut, regRollupOut, wuTitles, explicitHotfixes }) {
+  const cbsLines = String(regCbsOut || '').split(/\r?\n/);
+  const pkgKbCandidates = [];
+
+  // 1. Parse CBS Package_for_KB...~~<build>.<ubr>.<rev1>.<rev2>
+  for (const line of cbsLines) {
+    const m = line.match(/Package_(?:\d+_)?for_(KB\d{6,9})~[^~\r\n]*~[^~\r\n]*~[^~\r\n]*~(\d+)\.(\d+)\.(\d+)\.(\d+)/i);
+    if (!m) continue;
+    const kb = m[1].toUpperCase();
+    const pkgBuild = m[2];
+    const pkgUbr = Number(m[3] || 0);
+    const revA = Number(m[4] || 0);
+    const revB = Number(m[5] || 0);
+    if (currentBuild && pkgBuild === String(currentBuild) && String(ubr) !== '' && pkgUbr === Number(ubr)) {
+      return kb;
+    }
+    pkgKbCandidates.push({ kb, pkgBuild, pkgUbr, revA, revB });
+  }
+
+  // 2. Parse CBS Package_for_RollupFix values (InstallLocation / InstallName contain KBxxxxxxx)
+  const rollupBlocks = parseRegQueryBlocks(regRollupOut || '');
+  if (rollupBlocks.length) {
+    let bestRollupKb = null;
+    let bestRollupUbr = -1;
+    for (const blk of rollupBlocks) {
+      const verMatch = blk.keyPath.match(/~~(\d+)\.(\d+)\.(\d+)\.(\d+)$/);
+      const blkBuild = verMatch ? verMatch[1] : '';
+      const blkUbr = verMatch ? Number(verMatch[2] || 0) : 0;
+      const joinedVals = Object.values(blk.values).join(' ');
+      const kbMatch = joinedVals.match(/\b(KB\d{6,9})\b/i);
+      if (!kbMatch) continue;
+      const kb = kbMatch[1].toUpperCase();
+      if (currentBuild && blkBuild === String(currentBuild) && String(ubr) !== '' && blkUbr === Number(ubr)) {
+        return kb;
+      }
+      if ((!currentBuild || blkBuild === String(currentBuild)) && blkUbr >= bestRollupUbr) {
+        bestRollupUbr = blkUbr;
+        bestRollupKb = kb;
+      }
+    }
+    if (bestRollupKb) return bestRollupKb;
+  }
+
+  // 3. Windows Update History COM titles (newest first)
+  const titles = Array.isArray(wuTitles) ? wuTitles : [];
+  if (osBuild) {
+    for (const title of titles) {
+      if (String(title).includes(osBuild)) {
+        const m = String(title).match(/\b(KB\d{6,9})\b/i);
+        if (m) return m[1].toUpperCase();
+      }
+    }
+  }
+  for (const title of titles) {
+    const s = String(title || '');
+    if (NON_OS_KB_RE.test(s)) continue;
+    if (/windows/i.test(s)) {
+      const m = s.match(/\b(KB\d{6,9})\b/i);
+      if (m) return m[1].toUpperCase();
+    }
+  }
+
+  // 4. Highest OS-build CBS Package_for_KB matching currentBuild (excludes .NET 10.0.x / 4.8.x KBs)
+  const osMatchedPkgs = pkgKbCandidates
+    .filter((c) => currentBuild && c.pkgBuild === String(currentBuild))
+    .sort((a, b) => (b.pkgUbr - a.pkgUbr) || (b.revA - a.revA) || (b.revB - a.revB));
+  if (osMatchedPkgs.length) {
+    return osMatchedPkgs[0].kb;
+  }
+
+  // 5. Explicit hotfixes fallback
+  if (Array.isArray(explicitHotfixes) && explicitHotfixes.length) {
+    const clean = String(explicitHotfixes[0] || '').trim().toUpperCase();
+    if (/^KB\d{6,9}$/.test(clean)) return clean;
+  }
+  return null;
 }
 
 function normalizeNvidiaWddmToPublic(rawVer) {
@@ -205,6 +291,7 @@ function parseProbePayload(rawPayload, nvidiaSmiOut = '', envMeta = {}) {
     windows: {
       detected: false,
       version: null,
+      activeKb: null,
       osBuild: null,
       buildMajor: 0,
       editionShort: null,
@@ -224,11 +311,12 @@ function parseProbePayload(rawPayload, nvidiaSmiOut = '', envMeta = {}) {
   }
 
   let gpus = toArray(data?.gpus);
+  let wuTitles = toArray(data?.wuTitles).map((x) => String(x || ''));
   let regDisplay = toArray(data?.regDisplay);
   let amdCnVersion = String(data?.amdCnVersion || '').trim();
   let winObj = data?.win && typeof data.win === 'object' ? { ...data.win } : {};
 
-  // Enrich from native reg.exe outputs when provided in envMeta or rawPayload
+  // Enrich from native reg.exe outputs
   const regNtBlocks = parseRegQueryBlocks(data?.regNtOut || envMeta.regNtOut || '');
   if (regNtBlocks.length) {
     const ntVals = regNtBlocks[0].values;
@@ -241,7 +329,9 @@ function parseProbePayload(rawPayload, nvidiaSmiOut = '', envMeta = {}) {
     };
   }
 
-  const cbsHotfixes = parseCbsHotfixes(data?.regCbsOut || envMeta.regCbsOut || '');
+  const rawCbsText = data?.regCbsOut || envMeta.regCbsOut || '';
+  const rawRollupText = data?.regRollupOut || envMeta.regRollupOut || '';
+  const cbsHotfixes = parseCbsHotfixes(`${rawCbsText}\n${rawRollupText}`);
   if (cbsHotfixes.length) {
     const merged = new Set([...(Array.isArray(winObj.hotfixes) ? winObj.hotfixes : []), ...cbsHotfixes]);
     winObj.hotfixes = Array.from(merged);
@@ -270,11 +360,20 @@ function parseProbePayload(rawPayload, nvidiaSmiOut = '', envMeta = {}) {
 
   if (data?.psGpuOut || envMeta.psGpuOut) {
     try {
-      const parsedGpus = JSON.parse(data?.psGpuOut || envMeta.psGpuOut);
-      const arr = toArray(parsedGpus);
-      if (arr.length) gpus = arr;
+      const parsedPs = JSON.parse(data?.psGpuOut || envMeta.psGpuOut);
+      if (Array.isArray(parsedPs)) {
+        if (parsedPs.length) gpus = parsedPs;
+      } else if (parsedPs && typeof parsedPs === 'object') {
+        const gpuArr = toArray(parsedPs.gpus);
+        if (gpuArr.length) gpus = gpuArr;
+        if (Array.isArray(parsedPs.wuTitles) && parsedPs.wuTitles.length) {
+          wuTitles = parsedPs.wuTitles.map((x) => String(x || ''));
+        } else if (typeof parsedPs.wuTitles === 'string' && parsedPs.wuTitles) {
+          wuTitles = [parsedPs.wuTitles];
+        }
+      }
     } catch (_) {
-      // Ignore optional PowerShell JSON parse errors; regDisplay + nvidia-smi remain active
+      // Optional PowerShell JSON parse fallback
     }
   }
 
@@ -323,7 +422,7 @@ function parseProbePayload(rawPayload, nvidiaSmiOut = '', envMeta = {}) {
     };
   }
 
-  // Windows (Registry primary + Node kernel os.release()/os.version() guaranteed fallback on win32)
+  // Windows
   let currentBuild = String(winObj.currentBuild || '').trim();
   if (!currentBuild && platform === 'win32' && osRelease) {
     const relParts = osRelease.split('.');
@@ -345,6 +444,20 @@ function parseProbePayload(rawPayload, nvidiaSmiOut = '', envMeta = {}) {
       .map((h) => String(h || '').trim().toUpperCase())
       .filter((h) => /^KB\d{5,9}$/.test(h));
 
+    const activeKb = resolveLocalActiveWindowsKb({
+      currentBuild,
+      ubr: ubrStr,
+      osBuild,
+      regCbsOut: rawCbsText,
+      regRollupOut: rawRollupText,
+      wuTitles: [...wuTitles, ...(Array.isArray(winObj.wuTitles) ? winObj.wuTitles : [])],
+      explicitHotfixes: hotfixes
+    });
+
+    if (activeKb && !hotfixes.includes(activeKb)) {
+      hotfixes.unshift(activeKb);
+    }
+
     const labelParts = [editionShort];
     if (displayVersion) labelParts.push(displayVersion);
     const baseLabel = labelParts.join(' ');
@@ -352,7 +465,8 @@ function parseProbePayload(rawPayload, nvidiaSmiOut = '', envMeta = {}) {
 
     empty.windows = {
       detected: true,
-      version: hotfixes[0] || fallbackVer,
+      version: activeKb || fallbackVer,
+      activeKb: activeKb || null,
       osBuild,
       buildMajor,
       editionShort,
@@ -411,18 +525,19 @@ async function probeInstalledSystem({ force = false } = {}) {
       }
 
       const psBin = winPowerShellBin();
-      const [regNtOut, regCbsOut, regDisplayOut, regAmdCnOut, smiOut, psGpuOut] = await Promise.all([
+      const [regNtOut, regCbsOut, regRollupOut, regDisplayOut, regAmdCnOut, smiOut, psGpuOut] = await Promise.all([
         queryRegSafe(['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion', '/reg:64'], 2500),
         queryRegSafe(['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\Packages', '/f', 'KB', '/k', '/reg:64'], 3500),
+        queryRegSafe(['query', 'HKLM\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Component Based Servicing\\Packages', '/f', 'Package_for_RollupFix', '/s', '/t', 'REG_SZ', '/reg:64'], 3000),
         queryRegSafe(['query', 'HKLM\\SYSTEM\\CurrentControlSet\\Control\\Class\\{4d36e968-e325-11ce-bfc1-08002be10318}', '/s', '/t', 'REG_SZ'], 3000),
         queryRegSafe(['query', 'HKLM\\SOFTWARE\\AMD\\CN', '/v', 'RadeonSoftwareVersion', '/reg:64'], 2000),
         runNvidiaSmi(),
-        execFileSafe(psBin, ['-NoProfile', '-NonInteractive', '-NoLogo', '-Command', FAST_GPU_CIM_PS1], 4500)
-          .then((res) => res || execFileSafe('powershell.exe', ['-NoProfile', '-NonInteractive', '-NoLogo', '-Command', FAST_GPU_CIM_PS1], 3500))
+        execFileSafe(psBin, ['-NoProfile', '-NonInteractive', '-NoLogo', '-Command', FAST_GPU_AND_WU_PS1], 5000)
+          .then((res) => res || execFileSafe('powershell.exe', ['-NoProfile', '-NonInteractive', '-NoLogo', '-Command', FAST_GPU_AND_WU_PS1], 3500))
       ]);
 
       const result = parseProbePayload(
-        { regNtOut, regCbsOut, regDisplayOut, regAmdCnOut, psGpuOut },
+        { regNtOut, regCbsOut, regRollupOut, regDisplayOut, regAmdCnOut, psGpuOut },
         smiOut,
         { platform: process.platform, osRelease: os.release(), osVersion: typeof os.version === 'function' ? os.version() : '' }
       );
@@ -446,5 +561,6 @@ module.exports = {
   parseNvidiaSmiOutput,
   parseProbePayload,
   parseRegQueryBlocks,
-  probeInstalledSystem
+  probeInstalledSystem,
+  resolveLocalActiveWindowsKb
 };
