@@ -108,9 +108,14 @@ class MonitorTests(unittest.TestCase):
 
     def test_windows_date_comes_from_ga_row_not_collection_day(self):
         html = """
-        <table><tr><td>General Availability Channel</td><td>2026-08 B</td>
+        <table>
+        <tr><td>General Availability Channel</td><td>2026-08 B</td>
         <td>2026-08-11</td><td>26200.9168</td>
-        <td><a href='https://support.microsoft.com/help/5121003'>KB5121003</a></td></tr></table>
+        <td><a href='https://support.microsoft.com/help/5121003'>KB5121003</a></td></tr>
+        <tr><td>General Availability Channel</td><td>2026-07 B</td>
+        <td>2026-07-14</td><td>26200.8901</td>
+        <td><a href='https://support.microsoft.com/help/5119001'>KB5119001</a></td></tr>
+        </table>
         """
         monitor = UpdateMonitor(FakeSession({
             "release-health": FakeResponse(html),

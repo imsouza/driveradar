@@ -1192,7 +1192,7 @@ class UpdateMonitor:
                     build_kb_map[b_str] = k_str
                 b_major = b_str.split(".")[0]
                 prev_branch = branch_latest.get(b_major)
-                if prev_branch is None or parse_version_tuple("windows", b_str) > parse_version_tuple("windows", prev_branch["os_build"]):
+                if prev_branch is None or tuple(int(x) for x in b_str.split(".")) > tuple(int(x) for x in prev_branch["os_build"].split(".")):
                     branch_latest[b_major] = {"kb": k_str, "os_build": b_str}
 
             if "General Availability Channel" not in row_text:
@@ -1256,7 +1256,7 @@ class UpdateMonitor:
                         build_kb_map[b_str] = k_str
                     b_major = b_str.split(".")[0]
                     prev_branch = branch_latest.get(b_major)
-                    if prev_branch is None or parse_version_tuple("windows", b_str) > parse_version_tuple("windows", prev_branch["os_build"]):
+                    if prev_branch is None or tuple(int(x) for x in b_str.split(".")) > tuple(int(x) for x in prev_branch["os_build"].split(".")):
                         branch_latest[b_major] = {"kb": k_str, "os_build": b_str}
         except Exception as exc:
             LOGGER.debug("Optional Windows 10 build map fetch skipped: %s", type(exc).__name__)
