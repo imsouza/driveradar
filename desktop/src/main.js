@@ -24,6 +24,7 @@ const {
   validateExternalBrowserUrl,
   validateRemoteApiUrl
 } = require('./security');
+const { probeInstalledSystem } = require('./system_probe');
 
 const APP_ID = 'br.com.optlabs.driveradar';
 const IS_PORTABLE = Boolean(process.env.PORTABLE_EXECUTABLE_FILE);
@@ -848,6 +849,11 @@ function registerIpc() {
     return true;
   });
   ipcMain.handle('driver:download', (_event, rawUrl) => openOrDownloadUrl(rawUrl));
+  ipcMain.handle('system:installed', async (_event, force) => {
+    const info = await probeInstalledSystem({ force: Boolean(force) });
+    sendToRenderer('system:installedUpdated', info);
+    return info;
+  });
   ipcMain.handle('download:reveal', () => {
     if (lastDownloadedFilePath && fs.existsSync(lastDownloadedFilePath)) {
       shell.showItemInFolder(lastDownloadedFilePath);
@@ -897,6 +903,9 @@ if (!app.requestSingleInstanceLock()) {
 
     registerIpc();
     setupAutoUpdater();
+    probeInstalledSystem({ force: true })
+      .then((info) => sendToRenderer('system:installedUpdated', info))
+      .catch(() => {});
     fetchLatestData(false).catch(() => {});
     schedulePoll();
 

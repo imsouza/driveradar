@@ -1056,7 +1056,7 @@ class SoakMaturityAndSeniorQATests(unittest.TestCase):
     def test_desktop_v140_parity_escalation_and_api_guard_markers(self):
         root = Path(__file__).parents[1]
         pkg = json.loads((root / "desktop/package.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["version"], "1.7.0")
+        self.assertEqual(pkg["version"], "1.8.0")
         main_js = (root / "desktop/src/main.js").read_text(encoding="utf-8")
         preload_js = (root / "desktop/src/preload.js").read_text(encoding="utf-8")
         renderer_js = (root / "desktop/src/renderer/renderer.js").read_text(encoding="utf-8")
@@ -1431,6 +1431,28 @@ class CleanArchitectureSecurityAndVotingQATests(unittest.TestCase):
         assert.deepStrictEqual(amdDl.headers, { Referer: 'https://www.amd.com/' });
         const winPage = sec.classifyDownloadUrl('https://support.microsoft.com/help/5132057');
         assert.strictEqual(winPage.isDirectBinary, false);
+
+        const probe = require('./desktop/src/system_probe.js');
+        assert.strictEqual(probe.normalizeNvidiaWddmToPublic('32.0.16.2101'), '621.01');
+        assert.strictEqual(probe.normalizeNvidiaWddmToPublic('32.0.15.6636'), '566.36');
+        const parsed = probe.parseProbePayload({
+          gpus: [
+            { Name: 'NVIDIA GeForce RTX 4070', AdapterCompatibility: 'NVIDIA', DriverVersion: '32.0.16.2101' },
+            { Name: 'AMD Radeon RX 7900 XTX', AdapterCompatibility: 'Advanced Micro Devices, Inc.', DriverVersion: '32.0.12033.1030' },
+            { Name: 'Intel(R) Arc(TM) A770 Graphics', AdapterCompatibility: 'Intel Corporation', DriverVersion: '32.0.101.9175' }
+          ],
+          regDisplay: [
+            { desc: 'AMD Radeon RX 7900 XTX', provider: 'Advanced Micro Devices, Inc.', radeonVersion: '26.11.2' }
+          ],
+          win: { productName: 'Windows 11 Pro', displayVersion: '24H2', currentBuild: '26300', ubr: '9974', hotfixes: ['KB5132061'] }
+        }, '');
+        assert.strictEqual(parsed.vendors.nvidia.version, '621.01');
+        assert.strictEqual(parsed.vendors.amd.version, '26.11.2');
+        assert.strictEqual(parsed.vendors.intel.version, '32.0.101.9175');
+        assert.strictEqual(parsed.vendors.windows.version, 'KB5132061');
+        assert.strictEqual(parsed.vendors.windows.osBuild, '26300.9974');
+        assert.strictEqual(probe.compareVersionTuples('nvidia', '621.01', '621.40'), -1);
+        assert.strictEqual(probe.compareVersionTuples('intel', '32.0.101.9175', '101.9175'), 0);
 
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'dr-sec-'));
         const proofFile = path.join(tmpDir, 'voter_proof.json');

@@ -22,10 +22,12 @@ contextBridge.exposeInMainWorld('driveRadar', {
   downloadAppUpdate: () => ipcRenderer.invoke('updater:download'),
   installAppUpdate: () => ipcRenderer.invoke('updater:install'),
   downloadDriver: (url) => ipcRenderer.invoke('driver:download', url),
+  getInstalledVersions: (force = false) => ipcRenderer.invoke('system:installed', Boolean(force)),
   revealDownloadedFile: () => ipcRenderer.invoke('download:reveal'),
   cancelDriverDownload: () => ipcRenderer.invoke('download:cancel'),
   openExternal: (url) => ipcRenderer.invoke('shell:openExternal', url),
   onDataUpdated: (cb) => subscribe('data:updated', cb),
+  onInstalledUpdated: (cb) => subscribe('system:installedUpdated', cb),
   onUpdaterStatus: (cb) => subscribe('updater:status', cb),
   onDownloadStatus: (cb) => subscribe('download:status', cb),
   onNavigate: (cb) => subscribe('app:navigate', cb)

@@ -12,6 +12,7 @@ const $ = (sel) => document.querySelector(sel);
 let currentData = null;
 let currentSettings = null;
 let currentAppInfo = null;
+let localSystem = null;
 let activeHistoryVendor = 'all';
 let historySearch = '';
 let activeAlertVendor = 'all';
@@ -303,6 +304,8 @@ function applyStaticLabels() {
   });
   const versTitle = $('#sidebar-vers-title');
   if (versTitle) versTitle.textContent = tr('sidebar.activeVersions');
+  const rescanBtn = $('#btn-rescan-local');
+  if (rescanBtn) rescanBtn.title = tr('local.rescanTitle');
   $('#btn-refresh').textContent = tr('btn.refresh');
   $('#banner-download').textContent = tr('banner.download');
   $('#banner-install').textContent = tr('banner.install');
@@ -452,6 +455,138 @@ function openCurrentDriverDetails(vendor) {
   openHistoryDialog(vendor, hist, 0);
 }
 
+function parseVerNums(vendor, raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  if (vendor === 'intel') {
+    const norm = s.split('.').length === 2 ? `32.0.${s}` : s;
+    const m = norm.match(/\d+/g);
+    return m ? m.map(Number) : null;
+  }
+  if (vendor === 'windows') {
+    const b = s.replace(/^Build\s+/i, '').match(/\d+/g);
+    return b ? b.map(Number) : null;
+  }
+  const m = s.match(/\d+/g);
+  return m ? m.map(Number) : null;
+}
+
+function cmpVersion(vendor, aVer, bVer) {
+  const a = parseVerNums(vendor, aVer);
+  const b = parseVerNums(vendor, bVer);
+  if (!a || !b) return null;
+  const len = Math.max(a.length, b.length);
+  for (let i = 0; i < len; i += 1) {
+    if ((a[i] || 0) > (b[i] || 0)) return 1;
+    if ((a[i] || 0) < (b[i] || 0)) return -1;
+  }
+  return 0;
+}
+
+function evaluateInstalledVendor(vendor, data) {
+  const hw = localSystem?.vendors?.[vendor];
+  if (!localSystem) {
+    return { detected: false, scanning: true, displayVer: '…', tone: 'none', statusText: tr('local.scanning'), histMatch: null };
+  }
+  if (!hw?.detected) {
+    return { detected: false, scanning: false, displayVer: '—', tone: 'none', statusText: tr('local.notDetected'), histMatch: null };
+  }
+
+  const drv = data?.drivers?.[vendor] || {};
+  const assess = data?.advisor?.assessments?.[vendor];
+  const histList = data?.history?.[vendor] || [];
+  const latestRisk = resolveRisk(assess);
+  const maturity = assess?.maturity || drv.maturity || {};
+  const latestIsCrit = assess?.status === 'ready' && (latestRisk.level === 'critical' || latestRisk.action === 'do_not_install');
+  const latestAction = latestIsCrit ? 'do_not_install' : (assess?.recommendation?.action || (maturity.in_quarantine ? 'observe' : 'wait'));
+  const latestCompact = vendor === 'intel' ? String(drv.version || '').replace(/^32\.0\./, '') : String(drv.version || '');
+
+  let installedVer = hw.version || '';
+  let histMatch = null;
+  let cmp = null;
+
+  if (vendor === 'windows') {
+    const hotfixes = hw.hotfixes || [];
+    const allKnown = [
+      ...(drv.version ? [{ version: drv.version, os_build: drv.os_build, isCurrent: true }] : []),
+      ...histList
+    ];
+    const matchedKb = allKnown.find((entry) => entry.version && hotfixes.includes(String(entry.version).toUpperCase()))
+      || allKnown.find((entry) => entry.os_build && hw.osBuild && entry.os_build === hw.osBuild);
+    if (matchedKb) {
+      installedVer = matchedKb.version;
+      histMatch = histList.find((h) => h.version === matchedKb.version) || null;
+    } else if (hw.osBuild) {
+      installedVer = `Build ${hw.osBuild}`;
+    }
+    if (drv.version && installedVer.toUpperCase() === String(drv.version).toUpperCase()) {
+      cmp = 0;
+    } else if (hw.osBuild && drv.os_build) {
+      cmp = cmpVersion('windows', hw.osBuild, drv.os_build);
+    } else if (/^KB/i.test(installedVer) && /^KB/i.test(drv.version || '')) {
+      cmp = cmpVersion('windows', installedVer, drv.version);
+    }
+  } else {
+    histMatch = histList.find((h) => cmpVersion(vendor, installedVer, h.version) === 0) || null;
+    if (drv.version) {
+      cmp = cmpVersion(vendor, installedVer, drv.version);
+    }
+  }
+
+  const compactInstalled = vendor === 'intel' ? installedVer.replace(/^32\.0\./, '') : installedVer;
+
+  // Check if the user's OWN installed version is marked Critical!
+  const installedHistRisk = histMatch?.release_summary ? resolveRisk(histMatch.release_summary) : null;
+  const installedIsCrit = (cmp === 0 && latestIsCrit)
+    || (installedHistRisk && (installedHistRisk.level === 'critical' || installedHistRisk.action === 'do_not_install'));
+
+  if (installedIsCrit) {
+    return {
+      detected: true,
+      displayVer: compactInstalled,
+      fullVer: installedVer,
+      deviceName: hw.name || hw.productName || LABELS[vendor],
+      tone: 'critical',
+      statusText: tr('local.critInstalled'),
+      histMatch
+    };
+  }
+
+  if (cmp === 0) {
+    if (latestAction === 'observe') {
+      return { detected: true, displayVer: compactInstalled, fullVer: installedVer, deviceName: hw.name || hw.productName, tone: 'observe', statusText: tr('local.upToDateObserve'), histMatch };
+    }
+    if (latestAction === 'wait') {
+      return { detected: true, displayVer: compactInstalled, fullVer: installedVer, deviceName: hw.name || hw.productName, tone: 'wait', statusText: tr('local.upToDateWait'), histMatch };
+    }
+    return { detected: true, displayVer: compactInstalled, fullVer: installedVer, deviceName: hw.name || hw.productName, tone: 'install', statusText: tr('local.upToDateSafe'), histMatch };
+  }
+
+  if (cmp !== null && cmp > 0) {
+    return { detected: true, displayVer: compactInstalled, fullVer: installedVer, deviceName: hw.name || hw.productName, tone: 'observe', statusText: tr('local.newerInstalled'), histMatch };
+  }
+
+  // Installed version is older than latest (or unknown delta with newer release available)
+  if (latestIsCrit) {
+    return { detected: true, displayVer: compactInstalled, fullVer: installedVer, deviceName: hw.name || hw.productName, tone: 'observe', statusText: tr('local.keepCurrentCrit'), histMatch };
+  }
+  if (latestAction === 'observe') {
+    return { detected: true, displayVer: compactInstalled, fullVer: installedVer, deviceName: hw.name || hw.productName, tone: 'observe', statusText: tr('local.updateObserve', { ver: latestCompact }), histMatch };
+  }
+  if (latestAction === 'wait') {
+    return { detected: true, displayVer: compactInstalled, fullVer: installedVer, deviceName: hw.name || hw.productName, tone: 'wait', statusText: tr('local.updateHold', { ver: latestCompact }), histMatch };
+  }
+  return {
+    detected: true,
+    displayVer: compactInstalled,
+    fullVer: installedVer,
+    deviceName: hw.name || hw.productName,
+    tone: 'install',
+    statusText: latestCompact ? tr('local.updateSafe', { ver: latestCompact }) : tr('local.upToDateSafe'),
+    histMatch
+  };
+}
+
 function renderSidebarVersions(data) {
   const box = $('#sidebar-versions-box');
   const list = $('#sidebar-versions');
@@ -464,26 +599,23 @@ function renderSidebarVersions(data) {
     return;
   }
   box.hidden = false;
-  const drivers = data?.drivers || {};
-  const assessments = data?.advisor?.assessments || {};
   selected.forEach((vendor) => {
-    const drv = drivers[vendor] || {};
-    const assess = assessments[vendor];
-    const riskInfo = resolveRisk(assess);
-    const maturity = assess?.maturity || drv.maturity || {};
-    const isCrit = assess?.status === 'ready' && (riskInfo.level === 'critical' || riskInfo.action === 'do_not_install');
-    const action = isCrit ? 'do_not_install' : (assess?.recommendation?.action || (maturity.in_quarantine ? 'observe' : 'wait'));
-    const rawVer = drv.version || '—';
-    const compactVer = vendor === 'intel' ? rawVer.replace(/^32\.0\./, '') : rawVer;
-
-    const btn = node('button', 'sidebar-ver-item');
+    const info = evaluateInstalledVendor(vendor, data);
+    const btn = node('button', `sidebar-ver-item${info.tone === 'critical' ? ' crit-border' : ''}`);
     btn.type = 'button';
-    btn.title = `${LABELS[vendor]} · ${rawVer} (${localizeAction(action)})`;
+    const hwPart = info.deviceName ? `${info.deviceName} · ` : '';
+    btn.title = `${hwPart}${SHORT_LABELS[vendor]}: ${info.fullVer || info.displayVer} — ${info.statusText}`;
+
+    const top = node('div', 'sidebar-ver-top');
     const left = node('span', 'sidebar-ver-left');
-    left.append(node('span', `ver-dot ${action}`), node('span', '', SHORT_LABELS[vendor]));
-    btn.append(left, node('span', 'ver-code', compactVer));
+    left.append(node('span', `ver-dot ${info.tone}`), node('span', '', SHORT_LABELS[vendor]));
+    top.append(left, node('span', 'ver-code', info.displayVer));
+    btn.append(top, node('span', `sidebar-ver-status ${info.tone}`, info.statusText));
+
     btn.addEventListener('click', () => {
-      if (drv.version) {
+      if (info.histMatch) {
+        openHistoryDialog(vendor, info.histMatch, 0);
+      } else if (data?.drivers?.[vendor]?.version) {
         openCurrentDriverDetails(vendor);
       } else {
         switchTab('drivers');
@@ -516,7 +648,15 @@ function renderDrivers(data) {
     const card = node('article', `card${isCritical ? ' risk-critical' : ''}`);
 
     const head = node('div', 'card-head');
-    head.append(node('h2', '', LABELS[vendor]));
+    const headLeft = node('div', 'card-head-left');
+    headLeft.append(node('h2', '', LABELS[vendor]));
+    const localInfo = evaluateInstalledVendor(vendor, data);
+    if (localInfo.detected) {
+      const localPill = node('span', `local-pc-pill ${localInfo.tone}`, tr('local.installedPill', { ver: localInfo.displayVer }));
+      localPill.title = `${localInfo.deviceName || LABELS[vendor]} · ${localInfo.statusText}`;
+      headLeft.append(localPill);
+    }
+    head.append(headLeft);
     head.append(node('span', `score-label ${tone}`, `${score}% · ${localizeConfidence(ver.label, score)}`));
     card.append(head);
 
@@ -1908,10 +2048,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     const btn = $('#btn-refresh');
     btn.disabled = true;
     try {
-      const data = await window.driveRadar.refreshNow();
+      const [data, sysInfo] = await Promise.all([
+        window.driveRadar.refreshNow(),
+        window.driveRadar.getInstalledVersions(true).catch(() => localSystem)
+      ]);
+      if (sysInfo) localSystem = sysInfo;
       renderAll(data);
     } finally {
       btn.disabled = false;
+    }
+  });
+  $('#btn-rescan-local')?.addEventListener('click', async () => {
+    const info = await window.driveRadar.getInstalledVersions(true).catch(() => null);
+    if (info) {
+      localSystem = info;
+      renderSidebarVersions(currentData);
+      if (currentData) renderDrivers(currentData);
     }
   });
   $('#history-search').addEventListener('input', (e) => {
@@ -1932,6 +2084,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   $('#download-dismiss').addEventListener('click', () => { $('#download-banner').hidden = true; });
 
   window.driveRadar.onDataUpdated((data) => renderAll(data));
+  window.driveRadar.onInstalledUpdated((info) => {
+    if (info) {
+      localSystem = info;
+      renderSidebarVersions(currentData);
+      if (currentData) renderDrivers(currentData);
+    }
+  });
   window.driveRadar.onUpdaterStatus((status) => renderUpdaterBanner(status));
   window.driveRadar.onDownloadStatus((status) => renderDownloadBanner(status));
   window.driveRadar.onNavigate((tab) => switchTab(tab));
@@ -1944,6 +2103,15 @@ document.addEventListener('DOMContentLoaded', async () => {
   renderSettings();
   renderAbout();
   renderUpdaterBanner(currentAppInfo?.updater);
+  window.driveRadar.getInstalledVersions(false)
+    .then((info) => {
+      if (info) {
+        localSystem = info;
+        renderSidebarVersions(currentData);
+        if (currentData) renderDrivers(currentData);
+      }
+    })
+    .catch(() => {});
 
   try {
     const data = await window.driveRadar.getData();

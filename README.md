@@ -77,6 +77,8 @@ Textual assessments and historical release summaries use a JSON-validated failov
 
 Minimalist Electron client for Windows 10/11 located in `desktop/`:
 
+- **Local PC Hardware & OS Scanner (`system_probe.js`)**: Read-only detection of installed **NVIDIA**, **AMD Adrenalin**, **Intel Arc**, and **Windows 10/11 Build + KB** versions on the user's machine via CIM/Registry, cross-comparing installed builds against live and historical risk verdicts in the sidebar and driver cards.
+- **Analytics Dashboard**: Dedicated vector SVG telemetry view tracking 12-version Risk Score evolution (`0–100`), Known Issues vs. Fixes, Alert Severity & Defect Taxonomy, Vendor Reliability Scorecard, and Crossover network tier latency.
 - **System Tray Background Mode**: Minimize or close to the tray (`--hidden`), optional Windows sign-in autostart, and visual unread alert indicator.
 - **Native Windows Notifications**: Per-vendor toggles, Beta/Preview filter, external hotfix conflict alerts, security severity threshold, quiet hours, and **automatic app update notifications** (`available` and `downloaded` ready-to-install prompts).
 - **Auto-Updates**: Powered by `electron-updater` using the `generic` HTTPS provider pointing to `https://optlabs.com.br/driveradar/updates/` (serving `./releases:/app/releases:ro`).

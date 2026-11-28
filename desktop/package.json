@@ -1,13 +1,13 @@
 {
   "name": "driveradar-desktop",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "DriveRadar Desktop for Windows — minimalist NVIDIA, AMD, Intel, and Windows 11 update tracker with system tray, native notifications, risk scoring, and automatic updates.",
   "main": "src/main.js",
   "author": "OptLabs",
   "license": "MIT",
   "scripts": {
     "start": "electron .",
-    "check": "node --check src/security.js && node --check src/i18n.js && node --check src/main.js && node --check src/preload.js && node --check src/renderer/renderer.js",
+    "check": "node --check src/security.js && node --check src/system_probe.js && node --check src/i18n.js && node --check src/main.js && node --check src/preload.js && node --check src/renderer/renderer.js",
     "build:win": "electron-builder --config electron-builder.yml --win --x64 --publish never"
   },
   "dependencies": {
