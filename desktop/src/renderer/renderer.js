@@ -1169,18 +1169,23 @@ function renderDashboard(data) {
   const trendLegend = node('div', 'chart-legend');
   targetVendors.forEach((v) => {
     const li = node('span', 'legend-item');
-    li.append(node('span', `legend-swatch ${v}`), document.createTextNode(SHORT_LABELS[v]));
+    const curVerRaw = String(data.drivers?.[v]?.version || '');
+    const curVerShort = v === 'intel' ? curVerRaw.replace(/^32\.0\./, '') : curVerRaw;
+    const legLabel = targetVendors.length > 1 && curVerShort
+      ? `${SHORT_LABELS[v]} · ${curVerShort}`
+      : SHORT_LABELS[v];
+    li.append(node('span', `legend-swatch ${v}`), document.createTextNode(legLabel));
     trendLegend.append(li);
   });
   trendHead.append(trendTitles, trendLegend);
   trendCard.append(trendHead);
 
-  const svgW = 760;
-  const svgH = 195;
-  const padL = 36;
-  const padR = 18;
-  const padT = 14;
-  const padB = 28;
+  const svgW = 820;
+  const svgH = 214;
+  const padL = 40;
+  const padR = 24;
+  const padT = 18;
+  const padB = 34;
   const plotW = svgW - padL - padR;
   const plotH = svgH - padT - padB;
   const yForRisk = (val) => padT + plotH - (Math.max(0, Math.min(100, val)) / 100) * plotH;
@@ -1191,12 +1196,11 @@ function renderDashboard(data) {
     const cls = lvl === 80 ? 'svg-thresh-crit' : lvl === 55 ? 'svg-thresh-high' : 'svg-grid-line';
     trendSvg.append(
       svgNode('line', { x1: padL, y1: y, x2: svgW - padR, y2: y, class: cls }),
-      svgNode('text', { x: padL - 6, y: y + 3, 'text-anchor': 'end', class: 'svg-axis-label' }, String(lvl))
+      svgNode('text', { x: padL - 8, y: y + 3, 'text-anchor': 'end', class: 'svg-axis-label' }, String(lvl))
     );
   });
 
-  let anySeries = false;
-  targetVendors.forEach((vendor) => {
+  const vendorSeriesList = targetVendors.map((vendor) => {
     const curVer = data.drivers?.[vendor]?.version;
     const rawItems = (history[vendor] || []).slice(0, 8).reverse();
     const series = rawItems.map((entry) => {
@@ -1204,11 +1208,32 @@ function renderDashboard(data) {
       const r = useLive ? resolveRisk(assessments[vendor]) : (entry.release_summary ? resolveRisk(entry.release_summary) : null);
       return r ? { entry, score: r.score, level: r.level } : null;
     }).filter(Boolean);
-    if (!series.length) return;
-    anySeries = true;
+    return { vendor, series };
+  }).filter((item) => item.series.length > 0);
 
+  const anySeries = vendorSeriesList.length > 0;
+  const multiVendorMode = vendorSeriesList.length > 1;
+  const maxSlots = anySeries ? Math.max(...vendorSeriesList.map((s) => s.series.length)) : 0;
+
+  if (multiVendorMode && maxSlots > 0) {
+    for (let sIdx = 0; sIdx < maxSlots; sIdx += 1) {
+      const x = maxSlots === 1 ? padL + plotW / 2 : padL + (sIdx / (maxSlots - 1)) * plotW;
+      const tickLabel = sIdx === maxSlots - 1 ? tr('history.current') : `-${maxSlots - 1 - sIdx}`;
+      trendSvg.append(svgNode('text', {
+        x: x.toFixed(1),
+        y: svgH - 9,
+        'text-anchor': sIdx === 0 ? 'start' : sIdx === maxSlots - 1 ? 'end' : 'middle',
+        class: 'svg-axis-label'
+      }, tickLabel));
+    }
+  }
+
+  vendorSeriesList.forEach(({ vendor, series }) => {
+    const offsetSlots = multiVendorMode ? (maxSlots - series.length) : 0;
+    const totalSpan = multiVendorMode ? maxSlots : series.length;
     const pts = series.map((pt, idx) => {
-      const x = series.length === 1 ? padL + plotW / 2 : padL + (idx / (series.length - 1)) * plotW;
+      const posIdx = offsetSlots + idx;
+      const x = totalSpan === 1 ? padL + plotW / 2 : padL + (posIdx / (totalSpan - 1)) * plotW;
       const y = yForRisk(pt.score);
       return { ...pt, x, y };
     });
@@ -1223,17 +1248,17 @@ function renderDashboard(data) {
       const circle = svgNode('circle', {
         cx: p.x.toFixed(1),
         cy: p.y.toFixed(1),
-        r: 4.6,
+        r: 4.8,
         class: `svg-dot-${vendor}`
       });
       circle.append(svgNode('title', {}, `${LABELS[vendor]} ${p.entry.version} (${p.entry.date || ''}) — ${p.score}/100`));
       circle.addEventListener('click', () => openHistoryDialog(vendor, p.entry, idx));
       trendSvg.append(circle);
-      if (targetVendors.length === 1 || idx === pts.length - 1 || idx === 0) {
+      if (!multiVendorMode) {
         const shortVer = vendor === 'intel' ? String(p.entry.version || '').replace(/^32\.0\./, '') : String(p.entry.version || '');
         trendSvg.append(svgNode('text', {
           x: p.x.toFixed(1),
-          y: svgH - 7,
+          y: svgH - 9,
           'text-anchor': idx === 0 ? 'start' : idx === pts.length - 1 ? 'end' : 'middle',
           class: 'svg-axis-label'
         }, shortVer));
@@ -1282,38 +1307,39 @@ function renderDashboard(data) {
     });
   });
   enrichedReleases.sort((a, b) => String(a.date).localeCompare(String(b.date)));
-  const recentBars = enrichedReleases.slice(-8);
+  const recentBars = enrichedReleases.slice(-6);
 
   if (recentBars.length) {
-    const bw = 420;
-    const bh = 185;
-    const bPadB = 28;
-    const bPadT = 18;
+    const bw = 540;
+    const bh = 210;
+    const bPadX = 20;
+    const bPadB = 34;
+    const bPadT = 26;
     const bPlotH = bh - bPadT - bPadB;
     const maxVal = Math.max(4, ...recentBars.map((r) => Math.max(r.errs, r.fixes)));
     const barSvg = svgNode('svg', { viewBox: `0 0 ${bw} ${bh}`, class: 'svg-chart', role: 'img' });
-    barSvg.append(svgNode('line', { x1: 12, y1: bh - bPadB, x2: bw - 12, y2: bh - bPadB, class: 'svg-grid-line' }));
-    const slotW = (bw - 24) / recentBars.length;
+    barSvg.append(svgNode('line', { x1: bPadX, y1: bh - bPadB, x2: bw - bPadX, y2: bh - bPadB, class: 'svg-grid-line' }));
+    const slotW = (bw - bPadX * 2) / recentBars.length;
     recentBars.forEach((item, idx) => {
-      const cx = 12 + idx * slotW + slotW / 2;
-      const colW = Math.min(13, slotW * 0.32);
+      const cx = bPadX + idx * slotW + slotW / 2;
+      const colW = Math.min(16, slotW * 0.24);
       const errH = (item.errs / maxVal) * bPlotH;
       const fixH = (item.fixes / maxVal) * bPlotH;
       const errY = bh - bPadB - errH;
       const fixY = bh - bPadB - fixH;
 
-      const rErr = svgNode('rect', { x: (cx - colW - 1.5).toFixed(1), y: errY.toFixed(1), width: colW, height: Math.max(2, errH).toFixed(1), rx: 2.5, class: 'svg-bar-err' });
+      const rErr = svgNode('rect', { x: (cx - colW - 2.5).toFixed(1), y: errY.toFixed(1), width: colW, height: Math.max(2, errH).toFixed(1), rx: 3, class: 'svg-bar-err' });
       rErr.append(svgNode('title', {}, `${SHORT_LABELS[item.vendor]} ${item.entry.version}: ${item.errs} ${tr('dash.legendIssues')}`));
-      const rFix = svgNode('rect', { x: (cx + 1.5).toFixed(1), y: fixY.toFixed(1), width: colW, height: Math.max(2, fixH).toFixed(1), rx: 2.5, class: 'svg-bar-fix' });
+      const rFix = svgNode('rect', { x: (cx + 2.5).toFixed(1), y: fixY.toFixed(1), width: colW, height: Math.max(2, fixH).toFixed(1), rx: 3, class: 'svg-bar-fix' });
       rFix.append(svgNode('title', {}, `${SHORT_LABELS[item.vendor]} ${item.entry.version}: ${item.fixes} ${tr('dash.legendFixes')}`));
       barSvg.append(rErr, rFix);
       if (item.errs > 0) {
-        barSvg.append(svgNode('text', { x: (cx - colW / 2 - 1.5).toFixed(1), y: (errY - 3).toFixed(1), 'text-anchor': 'middle', class: 'svg-val-label' }, String(item.errs)));
+        barSvg.append(svgNode('text', { x: (cx - colW / 2 - 2.5).toFixed(1), y: (errY - 5).toFixed(1), 'text-anchor': 'middle', class: 'svg-val-label' }, String(item.errs)));
       }
       if (item.fixes > 0) {
-        barSvg.append(svgNode('text', { x: (cx + colW / 2 + 1.5).toFixed(1), y: (fixY - 3).toFixed(1), 'text-anchor': 'middle', class: 'svg-val-label' }, String(item.fixes)));
+        barSvg.append(svgNode('text', { x: (cx + colW / 2 + 2.5).toFixed(1), y: (fixY - 5).toFixed(1), 'text-anchor': 'middle', class: 'svg-val-label' }, String(item.fixes)));
       }
-      barSvg.append(svgNode('text', { x: cx.toFixed(1), y: bh - 9, 'text-anchor': 'middle', class: 'svg-axis-label' }, item.label.slice(0, 9)));
+      barSvg.append(svgNode('text', { x: cx.toFixed(1), y: bh - 10, 'text-anchor': 'middle', class: 'svg-axis-label' }, item.label.slice(0, 10)));
     });
     barCard.append(barSvg);
   } else {
