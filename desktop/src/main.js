@@ -21,8 +21,7 @@ const {
   IMMUTABLE_UPDATER_URL,
   classifyDownloadUrl,
   loadOrCreateVoterProof,
-  validateExternalBrowserUrl,
-  validateRemoteApiUrl
+  validateExternalBrowserUrl
 } = require('./security');
 const { probeInstalledSystem } = require('./system_probe');
 
@@ -37,7 +36,6 @@ const VENDOR_LABELS = {
 };
 
 const DEFAULT_SETTINGS = {
-  apiBaseUrl: DEFAULT_API_BASE,
   vendors: { nvidia: true, amd: true, intel: true, windows: true },
   pollIntervalMinutes: 60,
   ignoreBetaPreview: false,
@@ -106,11 +104,6 @@ function sanitizeTime(value, fallback) {
   return /^\d{2}:\d{2}$/.test(String(value || '')) ? String(value) : fallback;
 }
 
-function sanitizeApiBase(value) {
-  const checked = validateRemoteApiUrl(value, { allowInsecureDev: !app.isPackaged });
-  return checked.ok ? checked.url : DEFAULT_API_BASE;
-}
-
 function mergeSettings(raw) {
   const input = raw && typeof raw === 'object' ? raw : {};
   const vendors = {};
@@ -121,7 +114,6 @@ function mergeSettings(raw) {
   }
   const poll = Number(input.pollIntervalMinutes);
   return {
-    apiBaseUrl: sanitizeApiBase(input.apiBaseUrl ?? settings.apiBaseUrl),
     vendors,
     pollIntervalMinutes: Number.isFinite(poll) ? Math.min(1440, Math.max(5, Math.round(poll))) : settings.pollIntervalMinutes,
     ignoreBetaPreview: typeof input.ignoreBetaPreview === 'boolean' ? input.ignoreBetaPreview : settings.ignoreBetaPreview,
@@ -425,7 +417,7 @@ async function fetchJson(url) {
 
 async function fetchLatestData(isManual = false) {
   try {
-    const url = `${settings.apiBaseUrl}/api/data?t=${Date.now()}`;
+    const url = `${DEFAULT_API_BASE}/api/data?t=${Date.now()}`;
     const data = await fetchJson(url);
     cachedData = { ...data, _offline: false, _fetchedAt: Date.now() };
     writeJsonAtomic(userFile('last_data.json'), cachedData);
@@ -729,13 +721,12 @@ function registerIpc() {
   ipcMain.handle('history:entry', async (_event, vendor, version, lang) => {
     if (!VENDORS.includes(vendor) || !version) throw new Error('Invalid params');
     const reqLang = SUPPORTED_LANGS.includes(lang) ? lang : curLang();
-    const url = `${settings.apiBaseUrl}/api/history/${encodeURIComponent(vendor)}/${encodeURIComponent(version)}?lang=${encodeURIComponent(reqLang)}`;
+    const url = `${DEFAULT_API_BASE}/api/history/${encodeURIComponent(vendor)}/${encodeURIComponent(version)}?lang=${encodeURIComponent(reqLang)}`;
     return fetchJson(url);
   });
   ipcMain.handle('settings:get', () => settings);
   ipcMain.handle('settings:save', (_event, partial) => {
     const prevPoll = settings.pollIntervalMinutes;
-    const prevUrl = settings.apiBaseUrl;
     const prevAutoCheck = settings.autoCheckUpdates;
     settings = mergeSettings(partial);
     writeJsonAtomic(userFile('settings.json'), settings);
@@ -743,9 +734,8 @@ function registerIpc() {
     applyThemeSetting();
     autoUpdater.autoDownload = settings.autoDownloadUpdates;
     refreshTray();
-    if (settings.pollIntervalMinutes !== prevPoll || settings.apiBaseUrl !== prevUrl) {
+    if (settings.pollIntervalMinutes !== prevPoll) {
       schedulePoll();
-      if (settings.apiBaseUrl !== prevUrl) fetchLatestData(true).catch(() => {});
     }
     if (settings.autoCheckUpdates !== prevAutoCheck) {
       scheduleUpdateChecks();
@@ -753,29 +743,8 @@ function registerIpc() {
     }
     return settings;
   });
-  ipcMain.handle('settings:validateApi', async (_event, rawCandidate) => {
-    const checked = validateRemoteApiUrl(rawCandidate, { allowInsecureDev: !app.isPackaged });
-    if (!checked.ok) {
-      return { ok: false, error: msg('settings.apiInvalid') };
-    }
-    const cleanUrl = checked.url;
-    try {
-      const resp = await net.fetch(`${cleanUrl}/health`, {
-        headers: { Accept: 'application/json' },
-        signal: AbortSignal.timeout(7_000)
-      });
-      if (!resp.ok) return { ok: false, error: `${msg('settings.apiInvalid')} (HTTP ${resp.status})` };
-      const body = await resp.json();
-      if (body?.status === 'ok' && (body?.service === 'driveradar' || body?.service === 'driveradar-api')) {
-        return { ok: true, url: cleanUrl };
-      }
-      return { ok: false, error: msg('settings.apiInvalid') };
-    } catch (_) {
-      return { ok: false, error: msg('settings.apiInvalid') };
-    }
-  });
   ipcMain.handle('votes:session', async () => {
-    const resp = await net.fetch(`${settings.apiBaseUrl}/api/votes`, {
+    const resp = await net.fetch(`${DEFAULT_API_BASE}/api/votes`, {
       method: 'GET',
       headers: {
         Accept: 'application/json',
@@ -788,7 +757,7 @@ function registerIpc() {
   });
   ipcMain.handle('votes:cast', async (_event, payload) => {
     if (!payload || typeof payload !== 'object') throw new Error('Invalid vote payload');
-    const resp = await net.fetch(`${settings.apiBaseUrl}/api/vote`, {
+    const resp = await net.fetch(`${DEFAULT_API_BASE}/api/vote`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',

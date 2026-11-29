@@ -51,7 +51,7 @@ Users on both **Web** and **Windows Desktop** can validate Drivers/KBs (*Makes s
 
 - **Container Isolation**: `read_only: true` root filesystem, `cap_drop: ["ALL"]`, `no-new-privileges:true`, `noexec` `/tmp` tmpfs, memory/PID limits, and file-mounted Docker secrets (`chmod 600`).
 - **HTTP & Network Defense**: Strict `HSTS`, `CSP` (`object-src 'none'`, `frame-ancestors 'none'`), `COOP`, `CORP`, `Permissions-Policy`, SSRF DNS/IP destination validation, streaming byte/time caps, CSRF header + `SameSite=Strict` cookie checks, and Nginx payload caps (`client_max_body_size 16k`).
-- **Electron Desktop Hardening**: Renderer `style-src 'self'` & `connect-src 'none'` CSP (zero inline styles/scripts), denied navigation/popups/permissions, HTTPS + public-host enforcement on custom API endpoints, immutable auto-updater feed URL, and OS-encrypted voter proofs via Windows DPAPI (`safeStorage`).
+- **Electron Desktop Hardening**: Renderer `style-src 'self'` & `connect-src 'none'` CSP (zero inline styles/scripts), denied navigation/popups/permissions, immutable official HTTPS API & auto-updater origins, and OS-encrypted voter proofs via Windows DPAPI (`safeStorage`).
 
 ## AI Provider Pool & Failover
 

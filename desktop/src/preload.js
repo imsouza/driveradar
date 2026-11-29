@@ -13,7 +13,6 @@ contextBridge.exposeInMainWorld('driveRadar', {
   getHistoryEntry: (vendor, version, lang) => ipcRenderer.invoke('history:entry', vendor, version, lang),
   getSettings: () => ipcRenderer.invoke('settings:get'),
   saveSettings: (partial) => ipcRenderer.invoke('settings:save', partial),
-  validateApiEndpoint: (url) => ipcRenderer.invoke('settings:validateApi', url),
   getVoteSession: () => ipcRenderer.invoke('votes:session'),
   castVote: (payload) => ipcRenderer.invoke('votes:cast', payload),
   testNotification: () => ipcRenderer.invoke('notify:test'),

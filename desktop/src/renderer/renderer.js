@@ -1749,7 +1749,7 @@ function renderSettings() {
 
   const updBox = node('div', 'updater-box');
   const updInfo = node('div');
-  updInfo.append(node('strong', '', `DriveRadar v${currentAppInfo?.version || '1.6.0'}`));
+  updInfo.append(node('strong', '', `DriveRadar v${currentAppInfo?.version || '1.8.4'}`));
   const updMsg = node('small', '', currentAppInfo?.updater?.message || '');
   updMsg.id = 'settings-updater-msg';
   updInfo.append(updMsg);
@@ -1811,45 +1811,6 @@ function renderSettings() {
   colRight.append(gNotif);
 
   root.append(colLeft, colRight);
-
-  const gAdv = node('section', 'settings-group span-full');
-  const adv = node('details');
-  adv.append(node('summary', '', tr('settings.advApi')));
-  const urlRow = node('div', 'setting-row mt-sm');
-  const uLbl = node('label');
-  const feedback = node('small', 'api-feedback', '');
-  uLbl.append(node('strong', '', tr('settings.apiBase')), node('small', '', tr('settings.apiBaseDesc')), feedback);
-  const urlControls = node('div', 'api-url-controls');
-  const urlInput = node('input', 'api-url-input');
-  urlInput.type = 'url';
-  urlInput.value = currentSettings.apiBaseUrl;
-  const resetBtn = node('button', 'btn-outline', tr('settings.apiReset'));
-  resetBtn.type = 'button';
-  const defaultApiUrl = currentAppInfo?.defaultApiUrl || 'https://optlabs.com.br/driveradar';
-
-  async function applyValidatedApiUrl(candidate) {
-    feedback.className = 'api-feedback';
-    feedback.textContent = tr('settings.apiValidating');
-    const res = await window.driveRadar.validateApiEndpoint(candidate);
-    if (!res?.ok) {
-      feedback.className = 'api-feedback error';
-      feedback.textContent = res?.error || tr('settings.apiInvalid');
-      urlInput.value = currentSettings.apiBaseUrl;
-      return;
-    }
-    urlInput.value = res.url;
-    feedback.className = 'api-feedback ok';
-    feedback.textContent = tr('settings.apiValid');
-    await updateSetting({ apiBaseUrl: res.url });
-  }
-
-  urlInput.addEventListener('change', () => applyValidatedApiUrl(urlInput.value));
-  resetBtn.addEventListener('click', () => applyValidatedApiUrl(defaultApiUrl));
-  urlControls.append(urlInput, resetBtn);
-  urlRow.append(uLbl, urlControls);
-  adv.append(urlRow);
-  gAdv.append(adv);
-  root.append(gAdv);
 }
 
 function populateAboutSourcesList(listEl, filtersEl, summaryEl) {
@@ -2009,10 +1970,10 @@ function renderAbout() {
   const appRow = node('div', 'app-meta-row');
   const appLeft = node('div');
   appLeft.append(node('h2', '', tr('about.appGroup')), node('p', 'about-lead', tr('about.appDesc')));
-  const baseUrl = currentSettings?.apiBaseUrl || 'https://optlabs.com.br/driveradar';
+  const baseUrl = currentAppInfo?.defaultApiUrl || 'https://optlabs.com.br/driveradar';
   const statsStrip = node('div', 'app-stats-strip');
   [
-    [tr('about.version'), `v${currentAppInfo?.version || '1.6.0'}`],
+    [tr('about.version'), `v${currentAppInfo?.version || '1.8.4'}`],
     [tr('about.platform'), currentAppInfo?.platform === 'win32' ? 'Windows (Electron)' : (currentAppInfo?.platform || 'Windows')],
     [tr('about.server'), baseUrl]
   ].forEach(([k, v]) => {
