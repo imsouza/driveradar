@@ -1740,7 +1740,19 @@ class ScientificStatisticalReliabilityTests(unittest.TestCase):
             amd_verdict = svc.evaluate_vendor_release(
                 vendor="amd",
                 driver_info=amd_driver,
-                technical_docs=[],
+                technical_docs=[{
+                    "title": "Notas oficiais da versão 26.11.2",
+                    "summary": (
+                        "Known Issues: Black screen may be observed when launching Gears of War: Reloaded. "
+                        "Package Contents: Adrenalin 26.11.2 Driver. Disclaimer: Overclocking AMD processors "
+                        "is not covered under any AMD product warranty (including data loss and corrupted images), "
+                        "shortened processor, system component and/or system life and total system failure."
+                    ),
+                    "url": "https://amd.test/rn",
+                    "publisher": "AMD",
+                    "tier": "primary",
+                    "published_at": "2026-11-20",
+                }],
                 security_alerts=[],
                 now_ts=1796646000,
             )

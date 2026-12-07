@@ -231,6 +231,17 @@ _OS_OR_BOOT_CRITICAL_CRASH_RE = re.compile(
     r"(?:black|blank)\s+screens?\s+(?:after|upon|on)\s+(?:installing|updating|reboot|boot|login))\b",
     re.I,
 )
+_LEGAL_WARRANTY_BOILERPLATE_RE = re.compile(
+    r"\b(?:product\s+warranty|applicable\s+.*?\bwarranty|void\s+any\s+applicable|"
+    r"overclocking\s+(?:amd|intel|nvidia|processors?|gpus?)|outside\s+of\s+(?:official|factory)|"
+    r"damages\s+caused\s+by\s+use|shortened\s+processor|limitation\s+of\s+liability)\b",
+    re.I,
+)
+_NOTES_FOOTER_STOP_RE = re.compile(
+    r"\b(?:package\s+contents|footnotes|disclaimer|attributions?|all\s+rights\s+reserved|"
+    r"overclocking\s+amd\s+processors|amd\s+product\s+warranty|gd-\d{2,4})\b",
+    re.I,
+)
 _CLAUSE_BOUNDARY_RE = re.compile(
     r"(?:[.;!?]+|\s+(?:mas|por[eé]m|contudo|entretanto|no\s+entanto|but|however|yet|"
     r"whereas|while\s+introducing|pero|sin\s+embargo|mais|cependant)\s+)",
@@ -586,10 +597,13 @@ class DeterministicClaimExtractor:
         else:
             # Avoid scanning 'Fixed Issues' paragraphs in raw unstructured text
             return None
-        window = raw_notes[start : start + 6000]
+        window = raw_notes[start : start + 4500]
+        stop_match = _NOTES_FOOTER_STOP_RE.search(window)
+        if stop_match:
+            window = window[: stop_match.start()]
         for clause in _CLAUSE_BOUNDARY_RE.split(window):
             clean = clause.strip()
-            if not clean or _MITIGATION_CUE_RE.search(clean):
+            if not clean or _MITIGATION_CUE_RE.search(clean) or _LEGAL_WARRANTY_BOILERPLATE_RE.search(clean):
                 continue
             for cat, weight, rx in _TAXONOMY_RULES[:4]:
                 if not rx.search(clean):
