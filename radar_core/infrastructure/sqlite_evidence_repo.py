@@ -7,6 +7,7 @@ provenance remains in the ledger across days and container restarts.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import sqlite3
 import threading
@@ -71,7 +72,7 @@ class SqliteEvidenceLedgerRepository:
     def record_claims(self, vendor: str, version: str, claims: list[dict[str, Any]], now_ts: int) -> None:
         if not claims or not version:
             return
-        with self._lock, self._connect() as conn:
+        with self._lock, contextlib.closing(self._connect()) as conn, conn:
             self._ensure_schema(conn)
             for item in claims:
                 c_hash = str(item.get("claim_hash") or "").strip()
@@ -113,7 +114,7 @@ class SqliteEvidenceLedgerRepository:
     def get_claims(self, vendor: str, version: str, *, status: str | None = "admitted") -> list[dict[str, Any]]:
         if not version:
             return []
-        with self._lock, self._connect() as conn:
+        with self._lock, contextlib.closing(self._connect()) as conn, conn:
             self._ensure_schema(conn)
             if status is None:
                 rows = conn.execute(
@@ -130,7 +131,7 @@ class SqliteEvidenceLedgerRepository:
     def count_quarantined(self, vendor: str, version: str) -> int:
         if not version:
             return 0
-        with self._lock, self._connect() as conn:
+        with self._lock, contextlib.closing(self._connect()) as conn, conn:
             self._ensure_schema(conn)
             row = conn.execute(
                 "SELECT COUNT(*) AS cnt FROM evidence_claims WHERE vendor = ? AND version = ? AND status = 'quarantined'",
@@ -141,7 +142,7 @@ class SqliteEvidenceLedgerRepository:
     def get_verdict_state(self, vendor: str, version: str) -> dict[str, Any] | None:
         if not version:
             return None
-        with self._lock, self._connect() as conn:
+        with self._lock, contextlib.closing(self._connect()) as conn, conn:
             self._ensure_schema(conn)
             row = conn.execute(
                 "SELECT state_json FROM verdict_states WHERE vendor = ? AND version = ?",
@@ -159,7 +160,7 @@ class SqliteEvidenceLedgerRepository:
         if not version:
             return
         payload = json.dumps(state, ensure_ascii=False, sort_keys=True)
-        with self._lock, self._connect() as conn:
+        with self._lock, contextlib.closing(self._connect()) as conn, conn:
             self._ensure_schema(conn)
             conn.execute(
                 """

@@ -1721,6 +1721,33 @@ class ScientificStatisticalReliabilityTests(unittest.TestCase):
             self.assertEqual(verdict.statistical_proof["quarantined_cross_domain"], 1)
             self.assertEqual(verdict.statistical_proof["defect_claims"], 0)
 
+            # Game-scoped official known issue ("Black screen may be observed when launching Gears of War: Reloaded")
+            # must stay routine_known_issue (moderate/install when mature), NOT false-positive Critical!
+            amd_driver = {
+                "version": "26.11.2",
+                "release_date": "2026-11-20",
+                "channel": "WHQL",
+                "maturity": {"in_quarantine": False, "age_hours": 240.0},
+                "verification": {"primary_confirmed": True, "agreements": [], "conflicts": []},
+                "structured_notes": {
+                    "fixed_issues": ["Improved shader compilation"],
+                    "known_issues": [
+                        "Black screen may be observed when launching Gears of War: Reloaded on AMD Ryzen AI 9 400 Series processors.",
+                        "Intermittent application crash may be observed while playing Cyberpunk 2077 with FSR enabled.",
+                    ],
+                },
+            }
+            amd_verdict = svc.evaluate_vendor_release(
+                vendor="amd",
+                driver_info=amd_driver,
+                technical_docs=[],
+                security_alerts=[],
+                now_ts=1796646000,
+            )
+            self.assertEqual(amd_verdict.action, "install")
+            self.assertIn(amd_verdict.risk_level, {"low", "moderate"})
+            self.assertEqual(amd_verdict.statistical_proof["defect_claims"], 0)
+
     def test_forensic_replay_nvidia_621_47_prevents_day4_false_install_when_rss_rolls_over(self):
         from radar_core.application.reliability_service import ReliabilityEvaluationService
         from radar_core.infrastructure.sqlite_evidence_repo import SqliteEvidenceLedgerRepository

@@ -220,6 +220,17 @@ _MITIGATION_CUE_RE = re.compile(
     r"addresses?|addressed|corrig\w+|solucion\w+|remediat\w+|resuelv\w+|r[eé]sout)\b",
     re.I,
 )
+_LOCALIZED_GAME_KNOWN_ISSUE_RE = re.compile(
+    r"\b(?:while\s+playing|when\s+launching|during\s+gameplay|in-game|alt\s*\+\s*tab|"
+    r"intermittent\s+(?:application\s+crash|black\s+screen)|may\s+be\s+observed\s+(?:while|when)\s+(?:playing|launching))\b",
+    re.I,
+)
+_OS_OR_BOOT_CRITICAL_CRASH_RE = re.compile(
+    r"\b(?:boot\s*loop|bootloop|boot\s+failure|unbootable|fails?\s+to\s+boot|won'?t\s+boot|"
+    r"n[aã]o\s+inicializa|falhas?\s+de\s+boot|widespread\s+bsod|bsod\s+loop|pxhlpa64\.sys|"
+    r"(?:black|blank)\s+screens?\s+(?:after|upon|on)\s+(?:installing|updating|reboot|boot|login))\b",
+    re.I,
+)
 _CLAUSE_BOUNDARY_RE = re.compile(
     r"(?:[.;!?]+|\s+(?:mas|por[eé]m|contudo|entretanto|no\s+entanto|but|however|yet|"
     r"whereas|while\s+introducing|pero|sin\s+embargo|mais|cependant)\s+)",
@@ -364,11 +375,15 @@ class DeterministicClaimExtractor:
             matched_weight = 0.24
             is_severe_official = False
             for cat, weight, rx in _TAXONOMY_RULES[:4]:  # recalled, hardware_damage, data_loss, system_crash
-                if rx.search(txt) and not _MITIGATION_CUE_RE.search(txt):
-                    matched_cat = cat
-                    matched_weight = weight
-                    is_severe_official = True
+                if not rx.search(txt) or _MITIGATION_CUE_RE.search(txt):
+                    continue
+                if cat == "system_crash" and _LOCALIZED_GAME_KNOWN_ISSUE_RE.search(txt) and not _OS_OR_BOOT_CRITICAL_CRASH_RE.search(txt):
+                    # Single-game / in-game intermittent caveat in official notes is a routine known issue, not a system-wide brick
                     break
+                matched_cat = cat
+                matched_weight = weight
+                is_severe_official = True
+                break
             claims.append(
                 EvidenceClaim(
                     claim_hash=cls._make_hash(vendor, version, vendor_pub, "known", txt[:120]),
@@ -577,8 +592,11 @@ class DeterministicClaimExtractor:
             if not clean or _MITIGATION_CUE_RE.search(clean):
                 continue
             for cat, weight, rx in _TAXONOMY_RULES[:4]:
-                if rx.search(clean):
-                    return cat, weight, clean
+                if not rx.search(clean):
+                    continue
+                if cat == "system_crash" and _LOCALIZED_GAME_KNOWN_ISSUE_RE.search(clean) and not _OS_OR_BOOT_CRITICAL_CRASH_RE.search(clean):
+                    continue
+                return cat, weight, clean
         return None
 
     @staticmethod
