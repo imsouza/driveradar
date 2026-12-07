@@ -18,9 +18,17 @@ Cross-verified release tracker for **NVIDIA GeForce**, **AMD Radeon**, **Intel A
 - **-20 pts** if only persisted `stale` data is available
 - Capped at **98** (confidence scores confirm version and release date accuracy — never hardware-specific stability)
 
-## Precision Risk Evaluation & 96-Hour Release Maturity Engine
+## Precision Risk Evaluation, Statistical Crossover & Sequential Reliability Engine (`v2.0`)
 
-Each verified release runs through AI evidence synthesis, multi-source corroboration checks, and a deterministic **96-Hour Soak / Quarantine State Machine** (`advisor.py` + `service.py`) so premature Day-1 green badges and post-launch blind spots are eliminated:
+Each verified release is evaluated by an authoritative mathematical pipeline (`radar_core/domain/reliability.py`, `specifications.py`, `state_machine.py`, `sqlite_evidence_repo.py`) before any LLM narrative synthesis (`advisor.py`, `temperature=0.0`), eliminating post-soak RSS rollover amnesia, stochastic LLM score oscillation, syndication overcounting, and cross-domain entity contamination:
+
+1. **Domain Ontology & Version Coherence Gate (`Specification` Pattern)**: Blocks cross-domain noise (e.g., Intel CPU Hyper-Threading / BIOS advisories polluting Intel Arc GPU drivers; AMD AGESA / EPYC polluting Radeon Adrenalin; NVIDIA GB200 / H100 polluting GeForce; M365 / Exchange polluting Windows Client) and deterministically extracts causal claims (`introduces_defect`, `fixes_defect`, `routine_known_issue`, `release_confirmation`) directly from primary & independent source documents.
+2. **Persistent Provenance Evidence Ledger (`Repository` Pattern, WAL SQLite)**: Persists every admitted and quarantined claim (`cache/evidence_ledger.sqlite3`) across RSS 20-item FIFO rollovers and container restarts so Day-1 incidents are never forgotten on Day 4.
+3. **Syndication De-Correlation & Kish Effective Sample Size ($N_{\text{eff}}$)**: Clusters copied headlines via Jaccard token similarity ($J \ge 0.55$, geometric decay $\gamma_j = 0.35^{j-1}$; Dong, Berti-Équille & Srivastava 2009) and computes Kish's (1965) Effective Sample Size $N_{\text{eff}} = (\sum w_i)^2 / \sum w_i^2$.
+4. **Dempster-Shafer / Yager Epistemic Belief Fusion & Weibull Field Exposure**: Separates epistemic ignorance $U = m(\Theta)$ on fresh releases from inter-source conflict $K$ (Dempster 1967; Shafer 1976; Yager 1987), modulated by a Weibull delayed post-release field discovery curve $F(t) = 1 - \exp(-(t/84)^{1.6})$ (Weibull 1951).
+5. **Wald Sequential Probability Ratio Test (SPRT) & Empirical Bernstein 95% Interval**: Accumulates Dawid-Skene tier TPR/FPR log-likelihood ratios $\Lambda_n$ against Wald bounds $A = +\ln((1-\beta)/\alpha) \approx +2.944$, $B = \ln(\beta/(1-\alpha)) \approx -2.944$ ($\alpha = \beta = 0.05$; Wald 1945), paired with Empirical Bernstein 95% lower-confidence bounds (`evidence_support_not_probability`; Audibert et al. 2009; Maurer & Pontil 2009).
+6. **Asymmetric Schmitt-Trigger Hysteresis & Zero-Failure Soak Qualification (`State` Pattern)**: Escalations (`observe/wait → do_not_install`) fire immediately; downward relaxations require clearing a `20–22 pt` Schmitt deadband across `3` consecutive confirmation cycles, and **any** unresolved defect claim in the SQLite ledger blocks `96h` soak graduation to `install`. Per-vendor evidence fingerprints isolate LLM cache entries so updates to one vendor never re-roll unchanged vendors.
+7. **BerryBrain (`imsouza/berrybrain`) Cognitive Architecture & Headless Sidecar (`Adapter + Circuit Breaker` Pattern)**: Embeds BerryBrain v1.5's 5 Core Architectural Invariants natively and optionally syncs PROV-O Markdown Release Dossiers to a BerryBrain REST API v1 instance (`BERRYBRAIN_API_URL`, `BERRYBRAIN_SERVICE_TOKEN_FILE`) with `base_content_hash` optimistic concurrency, zero-redirect bearer protection, and a 3-failure Circuit Breaker.
 
 | State / Risk Level | Score | Enforced Action | Triggers |
 | :--- | :--- | :--- | :--- |
@@ -36,9 +44,9 @@ Each verified release runs through AI evidence synthesis, multi-source corrobora
 
 Core domain rules, security policies, and community telemetry live in `radar_core/` following strict Clean Architecture dependency boundaries:
 
-- **`radar_core/domain/`**: Immutable value objects (`VoteCommand`, `CommunityTally`), Wilson lower-bound confidence intervals (`WilsonScoreCalculator`), quorum policies (`CommunityQuorumPolicy`), SSRF destination policies (`SafeExternalUrlPolicy`), and LLM prompt-injection sanitizers (`PromptInjectionSanitizer`).
-- **`radar_core/application/`**: `CommunityValidationService` orchestrating signed voter proofs, time-gated challenge tokens, `/24` IPv4 & `/64` IPv6 subnet Sybil caps, and Dual-Track snapshot enrichment.
-- **`radar_core/infrastructure/`**: WAL-mode SQLite persistence (`SqliteVoteRepository`), HMAC-SHA256 token signing & monthly-rotated privacy hashes (`HmacTokenSigner`), bounded sliding-window rate limiting (`SlidingWindowRateLimiter`), and HTTP security headers / streaming byte caps (`http_security.py`).
+- **`radar_core/domain/`**: GoF `Specification` ontology & version gates (`specifications.py`), GoF `Strategy` statistical engines — Dong-Kish $N_{\text{eff}}$, Dempster-Shafer/Yager belief fusion, Empirical Bernstein 95% bounds, Weibull field exposure, and Wald SPRT (`reliability.py`), GoF `State` Asymmetric Schmitt-Trigger Hysteresis (`state_machine.py`), immutable value objects (`VoteCommand`, `CommunityTally`), Wilson lower-bound confidence intervals (`WilsonScoreCalculator`), quorum policies (`CommunityQuorumPolicy`), SSRF destination policies (`SafeExternalUrlPolicy`), and LLM prompt-injection sanitizers (`PromptInjectionSanitizer`).
+- **`radar_core/application/`**: `ReliabilityEvaluationService` (`Facade` orchestrating statistical crossover & PROV-O Markdown Release Dossiers) and `CommunityValidationService` (signed voter proofs, time-gated challenge tokens, `/24` IPv4 & `/64` IPv6 subnet Sybil caps, and Dual-Track snapshot enrichment).
+- **`radar_core/infrastructure/`**: Persistent WAL-mode SQLite Evidence Ledger (`SqliteEvidenceLedgerRepository`), Headless BerryBrain API v1 Sidecar with Circuit Breaker (`BerryBrainSidecarAdapter`), WAL-mode SQLite community persistence (`SqliteVoteRepository`), HMAC-SHA256 token signing & monthly-rotated privacy hashes (`HmacTokenSigner`), bounded sliding-window rate limiting (`SlidingWindowRateLimiter`), and HTTP security headers / streaming byte caps (`http_security.py`).
 
 ### Dual-Track / Zero-Override Invariant
 
@@ -108,6 +116,8 @@ Optional environment variables:
 - `GEMINI_MODELS`: Comma-separated ordered list of Gemini model IDs.
 - `OPENCODE_ZEN_MODELS` / `OPENCODE_ZEN_API_KEY_FILE`: Optional OpenCode Zen fallback settings.
 - `NVIDIA_API_KEY_FILE`: Optional NVIDIA NIM fallback secret path.
+- `BERRYBRAIN_API_URL`: Optional BerryBrain v1.5 Headless Sidecar base URL (e.g. `http://127.0.0.1:8000`) for PROV-O Markdown Release Dossier synchronization.
+- `BERRYBRAIN_SERVICE_TOKEN` / `BERRYBRAIN_SERVICE_TOKEN_FILE`: Optional BerryBrain owner-issued `ServiceBearer` token (or secret file path).
 
 ## Testing
 

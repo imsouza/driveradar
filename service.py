@@ -29,9 +29,13 @@ from advisor import (
     evaluate_risk_policy,
 )
 from monitor import OFFICIAL_URLS, UpdateMonitor
+from radar_core.application.reliability_service import ReliabilityEvaluationService
 from radar_core.application.vote_service import CommunityValidationService
+from radar_core.domain.specifications import VendorOntologyDomainSpec
+from radar_core.infrastructure.berrybrain_adapter import BerryBrainSidecarAdapter
 from radar_core.infrastructure.crypto_tokens import HmacTokenSigner
 from radar_core.infrastructure.rate_limiter import SlidingWindowRateLimiter
+from radar_core.infrastructure.sqlite_evidence_repo import SqliteEvidenceLedgerRepository
 from radar_core.infrastructure.sqlite_vote_repo import SqliteVoteRepository
 from sources import (
     CONFLICT_VERSION_PATTERNS,
@@ -349,6 +353,7 @@ def _summary_from_assessment(assessment: dict[str, Any], enriched_at: int | None
         "watch_items": [item.get("text") for item in (assessment.get("watch_items") or []) if item.get("text")],
         "translations": translations,
         "citations": assessment.get("citations") or [],
+        "statistical_crossover": assessment.get("statistical_crossover"),
         "enriched_at": enriched_at or int(time.time()),
     }
 
@@ -634,6 +639,9 @@ class DriveRadarService:
         self.monitor = monitor or UpdateMonitor()
         self.source_hub = source_hub or SourceHub()
         self.advisor = AIAdvisorPool(self.store.path.with_name("advisor_state.json"))
+        self.evidence_ledger = SqliteEvidenceLedgerRepository(self.store.path.with_name("evidence_ledger.sqlite3"))
+        self.berrybrain = BerryBrainSidecarAdapter()
+        self.reliability = ReliabilityEvaluationService(self.evidence_ledger, sidecar=self.berrybrain)
         self.votes = vote_service or CommunityValidationService(
             SqliteVoteRepository(self.store.path.with_name("community_votes.db")),
             HmacTokenSigner(),
@@ -651,7 +659,11 @@ class DriveRadarService:
             self._cache = warm_snapshot
             snap_ts = (warm_snapshot.get("collection") or {}).get("collected_at") or warm_snapshot.get("last_updated") or 0
             snap_age = max(0, int(time.time()) - int(snap_ts))
-            if use_shared_snapshot or snap_age < self.cache_ttl:
+            has_sci_crossover = all(
+                isinstance((warm_snapshot.get("drivers", {}).get(v) or {}).get("statistical_crossover"), dict)
+                for v in VENDORS
+            )
+            if use_shared_snapshot or (snap_age < self.cache_ttl and has_sci_crossover):
                 self._cache_time = time.monotonic() - min(snap_age, self.cache_ttl)
         if self._cache is None:
             self._cache = self._bootstrap_cache()
@@ -921,6 +933,7 @@ class DriveRadarService:
         state = self.store.update(releases, collected_at, verifications=verifications)
 
         analysis_evidence: dict[str, list[dict[str, Any]]] = {vendor: [] for vendor in VENDORS}
+        raw_candidate_evidence: dict[str, list[dict[str, Any]]] = {vendor: [] for vendor in VENDORS}
         min_dt = datetime.min.replace(tzinfo=timezone.utc)
         sorted_documents = sorted(
             source_audit.get("knowledge_documents", []),
@@ -933,6 +946,7 @@ class DriveRadarService:
         now_dt = datetime.fromtimestamp(collected_at, tz=timezone.utc)
         for vendor in VENDORS:
             version = str(drivers[vendor].get("version") or "").strip()
+            domain_gate = VendorOntologyDomainSpec(vendor, version)
             release_notes = releases[vendor].get("release_notes") or {}
             notes_text = str(release_notes.get("text") or "").strip()
             if version and notes_text:
@@ -940,24 +954,29 @@ class DriveRadarService:
                     (item for item in releases[vendor].get("evidence", []) if item.get("tier") == "primary"),
                     {},
                 )
-                analysis_evidence[vendor].append({
+                primary_doc = {
                     "title": f"Notas oficiais da versão {version}",
                     "summary": notes_text[:18_000],
                     "url": release_notes.get("url") or primary.get("url"),
                     "publisher": primary.get("publisher") or primary.get("source_name") or vendor.upper(),
                     "tier": "primary",
                     "published_at": drivers[vendor].get("release_date"),
-                })
+                }
+                analysis_evidence[vendor].append(primary_doc)
+                raw_candidate_evidence[vendor].append(primary_doc)
             hotfix_avail = releases[vendor].get("hotfix_available")
             if isinstance(hotfix_avail, dict) and hotfix_avail.get("version"):
-                analysis_evidence[vendor].append({
+                hf_doc = {
                     "title": f"Hotfix oficial mais recente disponível: {hotfix_avail.get('channel')} {hotfix_avail['version']}",
                     "summary": f"O fabricante disponibilizou a versão {hotfix_avail['version']} ({hotfix_avail.get('channel')}) posterior ao WHQL atual {version}.",
                     "url": hotfix_avail.get("source_url") or OFFICIAL_URLS[vendor],
                     "publisher": vendor.upper(),
                     "tier": "primary",
                     "published_at": hotfix_avail.get("release_date"),
-                })
+                    "is_newer_hotfix_notice": True,
+                }
+                analysis_evidence[vendor].append(hf_doc)
+                raw_candidate_evidence[vendor].append(hf_doc)
             if not version:
                 continue
             version_aliases = [version]
@@ -976,14 +995,18 @@ class DriveRadarService:
                 url = document.get("url")
                 if not url or url in seen_urls:
                     continue
-                analysis_evidence[vendor].append({
+                doc_entry = {
                     "title": document.get("title"),
                     "summary": str(document.get("summary") or "")[:1_500],
                     "url": url,
                     "publisher": document.get("publisher") or document.get("source_name"),
                     "tier": document.get("tier"),
                     "published_at": document.get("published_at"),
-                })
+                }
+                raw_candidate_evidence[vendor].append(doc_entry)
+                ok_domain, _ = domain_gate.is_satisfied_by(doc_entry)
+                if ok_domain:
+                    analysis_evidence[vendor].append(doc_entry)
                 seen_urls.add(url)
                 if len(analysis_evidence[vendor]) >= 10:
                     break
@@ -1024,28 +1047,65 @@ class DriveRadarService:
                         for mv in mentioned_vers
                     ):
                         continue
-                    analysis_evidence[vendor].append({
+                    doc_entry = {
                         "title": title,
                         "summary": summary[:1_500],
                         "url": url,
                         "publisher": document.get("publisher") or document.get("source_name"),
                         "tier": document.get("tier"),
                         "published_at": document.get("published_at"),
-                    })
+                    }
+                    raw_candidate_evidence[vendor].append(doc_entry)
                     seen_urls.add(url)
+                    ok_domain, _ = domain_gate.is_satisfied_by(doc_entry)
+                    if not ok_domain:
+                        continue
+                    analysis_evidence[vendor].append(doc_entry)
                     if len(analysis_evidence[vendor]) >= 10:
                         break
+
+            # Evaluate deterministic Statistical Crossover & Schmitt-Trigger Hysteresis Verdict
+            sci_verdict = self.reliability.evaluate_vendor_release(
+                vendor=vendor,
+                driver_info=drivers[vendor],
+                technical_docs=raw_candidate_evidence[vendor],
+                security_alerts=source_audit.get("alerts") or [],
+                reachable_sources=int(source_audit.get("reachable_sources") or 45),
+                now_ts=collected_at,
+            )
+            drivers[vendor]["statistical_crossover"] = sci_verdict.statistical_proof
+            drivers[vendor]["scientific_verdict"] = {
+                "action": sci_verdict.action,
+                "post_soak_action": sci_verdict.post_soak_action,
+                "risk_level": sci_verdict.risk_level,
+                "risk_score": sci_verdict.risk_score,
+                "categories": sci_verdict.categories,
+                "critical_reasons": sci_verdict.critical_reasons,
+                "hysteresis_locked": sci_verdict.hysteresis_locked,
+                "soak_blocked_by_incidents": sci_verdict.soak_blocked_by_incidents,
+                "vendor_fingerprint": self.reliability.vendor_evidence_fingerprint(vendor, version, sci_verdict),
+            }
+            if drivers[vendor].get("maturity"):
+                drivers[vendor]["maturity"]["security_bypass"] = bool(
+                    sci_verdict.statistical_proof.get("security_bypass")
+                )
+                drivers[vendor]["maturity"]["weibull_exposure_pct"] = round(
+                    float((sci_verdict.statistical_proof.get("weibull_exposure") or {}).get("effective_exposure") or 0.0) * 100
+                )
+                drivers[vendor]["maturity"]["soak_blocked_by_incidents"] = sci_verdict.soak_blocked_by_incidents
+
         self._analysis_evidence = analysis_evidence
 
         payload = {
             "schema_version": STATE_SCHEMA_VERSION,
             "status": "success" if not failed_sources else "partial",
             "last_updated": state.get("last_successful_sync") or collected_at,
+            "cognitive_engine": self.berrybrain.status_snapshot(),
             "collection": {
                 "collected_at": collected_at,
                 "interval_seconds": self.cache_ttl,
                 "failed_sources": failed_sources,
-                "stability_analysis": "unavailable",
+                "stability_analysis": "statistical_dempster_shafer_sprt_v2",
                 "configured_sources": source_audit["configured_sources"],
                 "reachable_sources": source_audit["reachable_sources"],
                 "independent_publishers": source_audit["independent_publishers"],

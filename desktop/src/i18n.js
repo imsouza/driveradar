@@ -329,7 +329,16 @@
       'dash.cat.preview_channel': 'Canal Preview / Beta',
       'dash.cat.security_fix': 'Correção de segurança',
       'dash.emptyChart': 'Aguardando dados históricos enriquecidos para este filtro.',
-      'dash.avgRiskCol': 'Risco médio'
+      'dash.avgRiskCol': 'Risco médio',
+      'stat.title': 'Inferência Estatística & Crossover (Dempster-Shafer · SPRT)',
+      'stat.neff': 'Amostra independente efetiva (N_eff · Kish/Dong)',
+      'stat.neffVal': '{neff} ({clusters} clusters independentes)',
+      'stat.ds': 'Massas Dempster-Shafer (Yager)',
+      'stat.dsVal': 'Bel(Falha) {defect}% · Bel(Estável) {safe}% · Incerteza {unc}% · Conflito K {conf}%',
+      'stat.sprt': 'Teste Sequencial de Wald (SPRT α=β=0.05)',
+      'stat.weibull': 'Exposição pós-lançamento (Weibull F(t))',
+      'stat.ledger': 'Ledger Persistente & Filtro Ontológico',
+      'stat.ledgerVal': '{admitted} evidências admitidas · {quarantined} ruídos bloqueados'
     },
     en: {
       'nav.drivers': 'Drivers',
@@ -655,7 +664,16 @@
       'dash.cat.preview_channel': 'Preview / Beta channel',
       'dash.cat.security_fix': 'Security patch',
       'dash.emptyChart': 'Waiting for enriched historical data for this filter.',
-      'dash.avgRiskCol': 'Mean risk'
+      'dash.avgRiskCol': 'Mean risk',
+      'stat.title': 'Statistical Inference & Crossover (Dempster-Shafer · SPRT)',
+      'stat.neff': 'Effective independent sample (N_eff · Kish/Dong)',
+      'stat.neffVal': '{neff} ({clusters} independent clusters)',
+      'stat.ds': 'Dempster-Shafer Belief Masses (Yager)',
+      'stat.dsVal': 'Bel(Defect) {defect}% · Bel(Safe) {safe}% · Uncertainty {unc}% · Conflict K {conf}%',
+      'stat.sprt': 'Wald Sequential Test (SPRT α=β=0.05)',
+      'stat.weibull': 'Post-release exposure (Weibull F(t))',
+      'stat.ledger': 'Persistent Ledger & Ontology Gate',
+      'stat.ledgerVal': '{admitted} admitted claims · {quarantined} cross-domain blocked'
     },
     es: {
       'nav.drivers': 'Drivers',
@@ -981,7 +999,16 @@
       'dash.cat.preview_channel': 'Canal Preview / Beta',
       'dash.cat.security_fix': 'Parche de seguridad',
       'dash.emptyChart': 'Esperando datos históricos para este filtro.',
-      'dash.avgRiskCol': 'Riesgo medio'
+      'dash.avgRiskCol': 'Riesgo medio',
+      'stat.title': 'Inferencia Estadística y Crossover (Dempster-Shafer · SPRT)',
+      'stat.neff': 'Muestra independiente efectiva (N_eff · Kish/Dong)',
+      'stat.neffVal': '{neff} ({clusters} clústeres independientes)',
+      'stat.ds': 'Masas Dempster-Shafer (Yager)',
+      'stat.dsVal': 'Bel(Fallo) {defect}% · Bel(Estable) {safe}% · Incertidumbre {unc}% · Conflicto K {conf}%',
+      'stat.sprt': 'Prueba Secuencial de Wald (SPRT α=β=0.05)',
+      'stat.weibull': 'Exposición pos-lanzamiento (Weibull F(t))',
+      'stat.ledger': 'Ledger Persistente y Filtro Ontológico',
+      'stat.ledgerVal': '{admitted} evidencias admitidas · {quarantined} ruidos bloqueados'
     },
     fr: {
       'nav.drivers': 'Pilotes',
@@ -1307,7 +1334,16 @@
       'dash.cat.preview_channel': 'Canal Preview / Beta',
       'dash.cat.security_fix': 'Correctif de sécurité',
       'dash.emptyChart': 'En attente de données historiques pour ce filtre.',
-      'dash.avgRiskCol': 'Risque moyen'
+      'dash.avgRiskCol': 'Risque moyen',
+      'stat.title': 'Inférence Statistique & Crossover (Dempster-Shafer · SPRT)',
+      'stat.neff': 'Échantillon indépendant effectif (N_eff · Kish/Dong)',
+      'stat.neffVal': '{neff} ({clusters} clusters indépendants)',
+      'stat.ds': 'Masses de Dempster-Shafer (Yager)',
+      'stat.dsVal': 'Bel(Défaut) {defect}% · Bel(Stable) {safe}% · Incertitude {unc}% · Conflit K {conf}%',
+      'stat.sprt': 'Test Séquentiel de Wald (SPRT α=β=0.05)',
+      'stat.weibull': 'Exposition post-sortie (Weibull F(t))',
+      'stat.ledger': 'Registre Persistant & Filtre Ontologique',
+      'stat.ledgerVal': '{admitted} preuves admises · {quarantined} bruits bloqués'
     }
   };
 

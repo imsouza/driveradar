@@ -1,7 +1,9 @@
 import json
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 from advisor import AIAdvisorPool, GEMINI_API_BASE, NIM_MODEL, evaluate_risk_policy
 from monitor import USER_AGENT, UpdateMonitor, parse_release_notes_sections
@@ -157,6 +159,8 @@ class CrossoverAndSourceTests(unittest.TestCase):
         self.assertEqual(_match_vendors("Windows 11 KB5132057 out with native Search"), ["windows"])
 
     def test_external_conflict_flags_only_strictly_newer_headline(self):
+        now_iso = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+        old_iso = (datetime.now(timezone.utc) - timedelta(days=3)).isoformat()
         results = [
             {
                 "source": Source("tpu-news", "TechPowerUp News", "TechPowerUp", "https://tpu.test/rss", "specialist", 0.8),
@@ -166,19 +170,19 @@ class CrossoverAndSourceTests(unittest.TestCase):
                         "title": "NVIDIA's SSD Write Bug Gets Patched in GeForce Hotfix 621.35 Driver",
                         "summary": "Hotfix 621.35 fixes bug from 621.24",
                         "url": "https://tpu.test/news/hotfix-621-35",
-                        "published_at": "2026-11-20T12:00:00+00:00",
+                        "published_at": now_iso,
                     },
                     {
                         "title": "Older NVIDIA GeForce 621.14 driver review",
                         "summary": "Review of older release",
                         "url": "https://tpu.test/news/old-621-14",
-                        "published_at": "2026-11-18T12:00:00+00:00",
+                        "published_at": old_iso,
                     },
                     {
                         "title": "KB5132265 (Build 28000.3620) for Windows 11 26H1 drops",
                         "summary": "26H1 sibling update",
                         "url": "https://tpu.test/news/win11-26h1",
-                        "published_at": "2026-11-20T12:00:00+00:00",
+                        "published_at": now_iso,
                     },
                 ],
             }
@@ -1004,12 +1008,16 @@ class SoakMaturityAndSeniorQATests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             state_path = Path(tmp) / "bot_state.json"
 
+            rel_day = (datetime.now(timezone.utc) - timedelta(days=3)).strftime("%Y-%m-%d")
+            recent_doc_ts = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
+            older_doc_ts = (datetime.now(timezone.utc) - timedelta(days=2)).isoformat()
+
             class StubMonitor:
                 def get_release(self, vendor):
                     ver = {"nvidia": "621.40", "amd": "26.11.2", "intel": "32.0.101.9175", "windows": "KB5132057"}[vendor]
                     return {
                         "version": ver,
-                        "release_date": "2026-11-24",
+                        "release_date": rel_day,
                         "channel": "WHQL",
                         "source_url": f"https://{vendor}.test",
                         "source_name": vendor.upper(),
@@ -1025,7 +1033,7 @@ class SoakMaturityAndSeniorQATests(unittest.TestCase):
             class StubHub:
                 def audit(self, _targets, ignored_siblings=None):
                     return {
-                        "audited_at": 1_795_788_000,
+                        "audited_at": int(datetime.now(timezone.utc).timestamp()),
                         "configured_sources": 61,
                         "reachable_sources": 60,
                         "independent_publishers": 45,
@@ -1040,7 +1048,7 @@ class SoakMaturityAndSeniorQATests(unittest.TestCase):
                                 "publisher": "TechPowerUp",
                                 "tier": "specialist",
                                 "weight": 0.8,
-                                "published_at": "2026-11-26T20:00:00+00:00",
+                                "published_at": recent_doc_ts,
                             },
                             {
                                 "title": "Old NVIDIA GeForce 621.14 driver had minor crash bug",
@@ -1049,7 +1057,7 @@ class SoakMaturityAndSeniorQATests(unittest.TestCase):
                                 "publisher": "TechPowerUp",
                                 "tier": "specialist",
                                 "weight": 0.8,
-                                "published_at": "2026-11-26T18:00:00+00:00",
+                                "published_at": older_doc_ts,
                             },
                         ],
                     }
@@ -1063,7 +1071,7 @@ class SoakMaturityAndSeniorQATests(unittest.TestCase):
     def test_desktop_v140_parity_escalation_and_api_guard_markers(self):
         root = Path(__file__).parents[1]
         pkg = json.loads((root / "desktop/package.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["version"], "1.8.4")
+        self.assertEqual(pkg["version"], "2.0.0")
         main_js = (root / "desktop/src/main.js").read_text(encoding="utf-8")
         preload_js = (root / "desktop/src/preload.js").read_text(encoding="utf-8")
         renderer_js = (root / "desktop/src/renderer/renderer.js").read_text(encoding="utf-8")
@@ -1573,6 +1581,328 @@ class CleanArchitectureSecurityAndVotingQATests(unittest.TestCase):
         self.assertNotIn(".style.", renderer_js)
         self.assertNotIn("innerHTML", renderer_js)
         self.assertNotIn("innerHTML", votes_js)
+
+
+class ScientificStatisticalReliabilityTests(unittest.TestCase):
+    def test_dong_kish_syndication_discount_penalizes_copied_headlines_vs_independent_labs(self):
+        from radar_core.domain.reliability import IndependenceClusterDiscountStrategy
+
+        syndicated_claims = [
+            {
+                "claim_hash": f"syn-{i}",
+                "publisher": pub,
+                "tier": "specialist",
+                "polarity": "introduces_defect",
+                "defect_category": "system_crash",
+                "severity_weight": 0.90,
+                "title": "GeForce 621.47 WHQL causes black screens and Unreal Engine 5 crashes on RTX GPUs",
+                "excerpt": "Users report black screens and Unreal Engine 5 crashes after installing 621.47",
+                "status": "admitted",
+            }
+            for i, pub in enumerate(("BlogA", "BlogB", "BlogC"))
+        ]
+        obs_syn, neff_syn, clusters_syn = IndependenceClusterDiscountStrategy.evaluate(syndicated_claims)
+        self.assertEqual(clusters_syn, 1)
+        self.assertAlmostEqual(obs_syn[1].independence_factor, 0.35, places=3)
+        self.assertAlmostEqual(obs_syn[2].independence_factor, 0.1225, places=3)
+
+        independent_claims = [
+            {
+                "claim_hash": "ind-1",
+                "publisher": "TechPowerUp",
+                "tier": "specialist",
+                "polarity": "introduces_defect",
+                "defect_category": "system_crash",
+                "severity_weight": 0.90,
+                "title": "DisplayPort signal loss observed during cold boot wake cycles",
+                "excerpt": "Laboratory bench testing reproduced DP 2.1 link training failure.",
+                "status": "admitted",
+            },
+            {
+                "claim_hash": "ind-2",
+                "publisher": "ComputerBase",
+                "tier": "established",
+                "polarity": "introduces_defect",
+                "defect_category": "system_crash",
+                "severity_weight": 0.90,
+                "title": "D3D12 device hung exception inside nvlddmkm kernel module",
+                "excerpt": "Crash dump telemetry confirms shader compilation deadlock.",
+                "status": "admitted",
+            },
+            {
+                "claim_hash": "ind-3",
+                "publisher": "Phoronix",
+                "tier": "specialist",
+                "polarity": "introduces_defect",
+                "defect_category": "system_crash",
+                "severity_weight": 0.90,
+                "title": "Multi-monitor HDR VRR desktop freeze under Vulkan swapchain",
+                "excerpt": "Independent reproduction across three test rigs.",
+                "status": "admitted",
+            },
+        ]
+        obs_ind, neff_ind, clusters_ind = IndependenceClusterDiscountStrategy.evaluate(independent_claims)
+        self.assertEqual(clusters_ind, 3)
+        self.assertTrue(all(o.independence_factor == 1.0 for o in obs_ind))
+        self.assertGreater(neff_ind, neff_syn + 1.0)
+
+    def test_dempster_shafer_yager_separates_epistemic_ignorance_from_source_conflict(self):
+        from radar_core.domain.reliability import DempsterShaferYagerFusionStrategy, DiscountedObservation
+
+        # Fresh release with 1 primary existence confirmation at low Weibull exposure -> high ignorance U, zero conflict K
+        fresh_obs = [
+            DiscountedObservation("h1", "NVIDIA", "primary", "release_confirmation", "none", 0.0, 0.94, 1.0, 0.94, 0)
+        ]
+        fresh_ds = DempsterShaferYagerFusionStrategy.fuse(fresh_obs, weibull_exposure=0.10)
+        self.assertGreater(fresh_ds.uncertainty, 0.80)
+        self.assertEqual(fresh_ds.conflict_k, 0.0)
+
+        # Mature release where safe confirmation clashes with strong corroborated defect reports -> non-zero conflict K
+        conflict_obs = [
+            DiscountedObservation("h1", "NVIDIA", "primary", "fixes_defect", "security", 0.25, 0.94, 1.0, 0.94, 0),
+            DiscountedObservation("h2", "TechPowerUp", "specialist", "introduces_defect", "system_crash", 0.90, 0.80, 1.0, 0.80, 1),
+            DiscountedObservation("h3", "ComputerBase", "established", "introduces_defect", "system_crash", 0.90, 0.80, 1.0, 0.80, 2),
+        ]
+        conf_ds = DempsterShaferYagerFusionStrategy.fuse(conflict_obs, weibull_exposure=0.85)
+        self.assertGreater(conf_ds.bel_defect, 0.75)
+        self.assertGreater(conf_ds.conflict_k, 0.15)
+        self.assertAlmostEqual(conf_ds.bel_safe + conf_ds.bel_defect + conf_ds.uncertainty, 1.0, places=5)
+
+    def test_empirical_bernstein_matches_berrybrain_contract(self):
+        from radar_core.domain.reliability import DiscountedObservation, EmpiricalBernsteinConfidenceStrategy
+
+        single = EmpiricalBernsteinConfidenceStrategy.estimate([
+            DiscountedObservation("h1", "NVIDIA", "primary", "release_confirmation", "none", 0.0, 0.94, 1.0, 0.94, 0)
+        ])
+        self.assertEqual((single.lower, single.upper), (0.0, 1.0))
+        self.assertEqual(single.interpretation, "evidence_support_not_probability")
+
+        multi = EmpiricalBernsteinConfidenceStrategy.estimate([
+            DiscountedObservation(f"h{i}", f"Pub{i}", "specialist", "release_confirmation", "none", 0.0, 0.80, 1.0, 0.80, i)
+            for i in range(40)
+        ])
+        self.assertEqual(multi.sample_size, 40)
+        self.assertGreater(multi.lower, 0.45)
+
+    def test_ontology_gate_quarantines_intel_cpu_hyperthreading_and_amd_agesa_noise(self):
+        from radar_core.application.reliability_service import ReliabilityEvaluationService
+        from radar_core.infrastructure.sqlite_evidence_repo import SqliteEvidenceLedgerRepository
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = SqliteEvidenceLedgerRepository(Path(tmp) / "ledger.sqlite3")
+            svc = ReliabilityEvaluationService(ledger)
+            intel_driver = {
+                "version": "32.0.101.9175",
+                "release_date": "2026-11-05",
+                "channel": "WHQL",
+                "maturity": {"in_quarantine": False, "age_hours": 320.0},
+                "verification": {"primary_confirmed": True, "agreements": [], "conflicts": []},
+                "structured_notes": {"fixed_issues": ["Improved DX12 stability"], "known_issues": []},
+            }
+            cpu_noise_docs = [
+                {
+                    "title": "Critical Intel CPU Hyper-Threading microcode flaw triggers system crash under BIOS update",
+                    "summary": "Xeon and Core processor microcode update required to mitigate HT vulnerability.",
+                    "url": "https://security.test/intel-cpu-ht-flaw",
+                    "publisher": "SecurityWeek",
+                    "tier": "established",
+                    "published_at": "2026-12-06",
+                }
+            ]
+            verdict = svc.evaluate_vendor_release(
+                vendor="intel",
+                driver_info=intel_driver,
+                technical_docs=cpu_noise_docs,
+                security_alerts=[],
+                now_ts=1796646000,
+            )
+            self.assertEqual(verdict.action, "install")
+            self.assertEqual(verdict.risk_level, "low")
+            self.assertEqual(verdict.statistical_proof["quarantined_cross_domain"], 1)
+            self.assertEqual(verdict.statistical_proof["defect_claims"], 0)
+
+    def test_forensic_replay_nvidia_621_47_prevents_day4_false_install_when_rss_rolls_over(self):
+        from radar_core.application.reliability_service import ReliabilityEvaluationService
+        from radar_core.infrastructure.sqlite_evidence_repo import SqliteEvidenceLedgerRepository
+
+        with tempfile.TemporaryDirectory() as tmp:
+            ledger = SqliteEvidenceLedgerRepository(Path(tmp) / "ledger.sqlite3")
+            svc = ReliabilityEvaluationService(ledger)
+
+            def make_nv(age_h: float) -> dict[str, Any]:
+                return {
+                    "version": "621.47",
+                    "release_date": "2026-12-01",
+                    "channel": "WHQL · GeForce Game Ready Driver",
+                    "maturity": {"in_quarantine": age_h < 96.0, "age_hours": age_h},
+                    "verification": {"primary_confirmed": True, "agreements": [], "conflicts": []},
+                    "structured_notes": {"highlights": ["DLSS support"], "fixed_issues": [], "known_issues": []},
+                }
+
+            # Day 1 (12h old): Initial single specialist report of UE5 crashes & black screens
+            v_day1 = svc.evaluate_vendor_release(
+                vendor="nvidia",
+                driver_info=make_nv(12.0),
+                technical_docs=[{
+                    "title": "GeForce 621.47 WHQL triggers black screens in Unreal Engine 5 titles",
+                    "summary": "Early users report signal loss after updating to GeForce 621.47.",
+                    "url": "https://tpu.test/nv-621-47-day1",
+                    "publisher": "TechPowerUp",
+                    "tier": "specialist",
+                    "published_at": "2026-12-01",
+                }],
+                security_alerts=[],
+                now_ts=1796140937,
+            )
+            self.assertEqual(v_day1.action, "wait")
+            self.assertEqual(v_day1.risk_level, "high")
+
+            # Day 4 (98h old -> soak timer expired!): RSS feed rolled over (technical_docs=[]),
+            # yet Persistent SQLite Ledger retains Day-1 provenance and FORBIDS graduating to 'install'!
+            v_day4 = svc.evaluate_vendor_release(
+                vendor="nvidia",
+                driver_info=make_nv(98.0),
+                technical_docs=[],
+                security_alerts=[],
+                now_ts=1796483969,
+            )
+            self.assertNotEqual(v_day4.action, "install", "Must NEVER falsely graduate to install after Day-1 incident!")
+            self.assertEqual(v_day4.action, "wait")
+            self.assertEqual(v_day4.risk_level, "high")
+
+            # Day 5 (110h old): Second independent lab corroborates distinct DisplayPort/nvlddmkm black screen crash
+            v_day5 = svc.evaluate_vendor_release(
+                vendor="nvidia",
+                driver_info=make_nv(110.0),
+                technical_docs=[{
+                    "title": "Corroborated nvlddmkm DisplayPort black screen freeze on GeForce 621.47",
+                    "summary": "Bench reproduction confirms hard lock and lost display signal on RTX 40/50 cards.",
+                    "url": "https://cb.test/nv-621-47-day5",
+                    "publisher": "ComputerBase",
+                    "tier": "established",
+                    "published_at": "2026-12-06",
+                }],
+                security_alerts=[],
+                now_ts=1796517105,
+            )
+            self.assertEqual(v_day5.action, "do_not_install")
+            self.assertEqual(v_day5.risk_level, "critical")
+            self.assertGreaterEqual(v_day5.risk_score, 84)
+            self.assertEqual(v_day5.statistical_proof["wald_sprt"]["decision"], "reject_safe")
+
+            # Day 6 (130h old): Empty RSS + stochastic LLM trying to output 'install' (score=15)
+            # -> Authoritative mathematical override + persistent ledger keeps Critical / do_not_install locked!
+            v_day6 = svc.evaluate_vendor_release(
+                vendor="nvidia",
+                driver_info=make_nv(130.0),
+                technical_docs=[],
+                security_alerts=[],
+                now_ts=1796600000,
+            )
+            self.assertEqual(v_day6.action, "do_not_install")
+            drv_with_sci = make_nv(130.0)
+            drv_with_sci["scientific_verdict"] = {
+                "action": v_day6.action,
+                "post_soak_action": v_day6.post_soak_action,
+                "risk_level": v_day6.risk_level,
+                "risk_score": v_day6.risk_score,
+                "categories": v_day6.categories,
+                "critical_reasons": v_day6.critical_reasons,
+            }
+            overridden = evaluate_risk_policy(
+                {
+                    "risk_assessment": {"level": "low", "score": 12, "categories": [], "critical_reasons": []},
+                    "recommendation": {"action": "install", "reason": "LLM hallucinated clean status."},
+                },
+                driver_info=drv_with_sci,
+            )
+            self.assertEqual(overridden["action"], "do_not_install")
+            self.assertEqual(overridden["risk_assessment"]["level"], "critical")
+
+    def test_per_vendor_fingerprint_isolation_prevents_cross_vendor_llm_rerolls(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pool = AIAdvisorPool(Path(tmp) / "advisor.json")
+            pool.gemini_key = "test-key"
+            pool.gemini_models = ("gemini-test",)
+            drivers = {
+                v: {
+                    "version": f"1.0-{v}",
+                    "release_date": "2026-11-15",
+                    "source_status": "verified",
+                    "verification": {"score": 88, "primary_confirmed": True, "independent_publishers": 2, "conflicts": [], "agreements": []},
+                }
+                for v in ("nvidia", "amd", "intel", "windows")
+            }
+            technical = {
+                v: [{"title": "Official notes", "summary": "Stable release.", "url": f"https://ex.test/{v}", "publisher": v.upper(), "tier": "primary", "published_at": "2026-11-15"}]
+                for v in ("nvidia", "amd", "intel", "windows")
+            }
+            gen_counter = {"n": 0}
+
+            def fake_call(_, __, ___, prompt):
+                if "EVIDENCIAS_NAO_CONFIAVEIS" in prompt:
+                    gen_counter["n"] += 1
+                    n = gen_counter["n"]
+                    return {"insights": {
+                        v: {
+                            "headline": f"Run-{n}-{v}",
+                            "summary": f"Summary-{n}-{v}.",
+                            "summary_evidence_ids": [f"{v}-technical-1"],
+                            "risk_assessment": {"level": "low", "score": 10 + n, "categories": [], "critical_reasons": []},
+                            "recommendation": {"action": "install", "reason": f"Reason-{n}-{v}", "evidence_ids": [f"{v}-technical-1"]},
+                            "highlights": [], "positive_signals": [], "risk_signals": [], "watch_items": [],
+                        }
+                        for v in ("nvidia", "amd", "intel", "windows")
+                    }}
+                return {"translations": {
+                    lang: {
+                        v: {
+                            "headline": f"[{lang}] H", "summary": f"[{lang}] S", "target_audience": "All", "reason": "R",
+                            "critical_reasons": [], "highlights": [], "positive_signals": [], "risk_signals": [], "watch_items": [],
+                        }
+                        for v in ("nvidia", "amd", "intel", "windows")
+                    }
+                    for lang in ("en", "es", "fr")
+                }}
+
+            pool._call = fake_call
+            first = pool.analyze(drivers, [], technical)
+            self.assertEqual(first["assessments"]["amd"]["headline"], "Run-1-amd")
+
+            # Now a Windows-only security alert arrives; AMD/NVIDIA/Intel fingerprints did NOT change!
+            win_alert = [{"source": "MSRC", "link": "https://msrc.test/1", "title": "Windows 11 BitLocker advisory", "published_at": "2026-12-07", "vendors": ["windows"], "severity": "high"}]
+            second = pool.analyze(drivers, win_alert, technical)
+            self.assertEqual(second["assessments"]["windows"]["headline"], "Run-2-windows")
+            self.assertEqual(second["assessments"]["amd"]["headline"], "Run-1-amd", "Unchanged vendor AMD must NOT drift!")
+            self.assertEqual(second["assessments"]["nvidia"]["headline"], "Run-1-nvidia", "Unchanged vendor NVIDIA must NOT drift!")
+            self.assertEqual(second["assessments"]["intel"]["headline"], "Run-1-intel", "Unchanged vendor Intel must NOT drift!")
+
+    def test_berrybrain_sidecar_adapter_zero_redirect_url_safety_and_circuit_breaker(self):
+        from radar_core.infrastructure.berrybrain_adapter import BerryBrainSidecarAdapter
+
+        for bad_url in (
+            "ftp://127.0.0.1:8000",
+            "http://user:secret@127.0.0.1:8000",
+            "http://127.0.0.1:8000?leak=1",
+            "http://127.0.0.1:8000#frag",
+        ):
+            with self.assertRaises(ValueError):
+                BerryBrainSidecarAdapter(base_url=bad_url, service_token="tok")
+
+        unconfigured = BerryBrainSidecarAdapter(base_url="", service_token="")
+        self.assertFalse(unconfigured.configured)
+        self.assertEqual(unconfigured.status_snapshot()["architecture_invariants"], "berrybrain-5-invariants-v1.5")
+
+        adapter = BerryBrainSidecarAdapter(base_url="http://127.0.0.1:1", service_token="bb-test-token", timeout=0.15)
+        self.assertTrue(adapter.configured)
+        with self.assertRaises(ValueError):
+            adapter._request("GET", "/api/v1/../secrets")
+        for _ in range(3):
+            res = adapter.sync_release_dossier("nvidia", "621.47", "# Dossier", {"action": "do_not_install"})
+            self.assertFalse(res["synced"])
+        self.assertTrue(adapter.status_snapshot()["circuit_open"])
+        fast_skip = adapter.sync_release_dossier("nvidia", "621.47", "# Dossier", {"action": "do_not_install"})
+        self.assertEqual(fast_skip["mode"], "circuit_open")
 
 
 if __name__ == "__main__":

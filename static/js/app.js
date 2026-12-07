@@ -782,6 +782,36 @@ function populateHistoryDialog(vendor, item, index, isLoading = false) {
   const verSnapshot = item.verification || (isCurrent ? latestData?.drivers?.[vendor]?.verification : null);
   body.append(renderHistorySummarySections(item.release_summary, verSnapshot));
 
+  const statProof = item.release_summary?.statistical_crossover
+    || (isCurrent ? (latestData?.drivers?.[vendor]?.statistical_crossover || latestData?.advisor?.assessments?.[vendor]?.statistical_crossover) : null);
+  if (statProof && statProof.dempster_shafer) {
+    const statSec = node('div', 'dialog-section');
+    statSec.append(node('h3', '', tr('stat.title')));
+    const ds = statProof.dempster_shafer || {};
+    const sprt = statProof.wald_sprt || {};
+    const weib = statProof.weibull_exposure || {};
+    const bern = statProof.empirical_bernstein_95 || {};
+    const statDl = node('dl', 'history-details');
+    const statRows = [
+      [tr('stat.neff'), tr('stat.neffVal', { neff: Number(statProof.effective_sample_size_n_eff || 0).toFixed(2), clusters: statProof.independent_clusters || 0 })],
+      [tr('stat.ds'), tr('stat.dsVal', {
+        defect: Math.round(Number(ds.bel_defect || 0) * 100),
+        safe: Math.round(Number(ds.bel_safe || 0) * 100),
+        unc: Math.round(Number(ds.uncertainty || 0) * 100),
+        conf: Math.round(Number(ds.conflict_k || 0) * 100)
+      })],
+      [tr('stat.sprt'), `LLR ${Number(sprt.llr || 0) >= 0 ? '+' : ''}${Number(sprt.llr || 0).toFixed(2)} [${Number(sprt.lower_bound_b || -2.94).toFixed(2)}, +${Number(sprt.upper_bound_a || 2.94).toFixed(2)}] · ${sprt.decision || 'continue_observing'}`],
+      [tr('stat.weibull'), `${Math.round(Number(weib.effective_exposure || 0) * 100)}% (k=${weib.shape_k || 1.6}, η=${weib.scale_eta_hours || 84}h)`],
+      [tr('stat.ledger'), tr('stat.ledgerVal', { admitted: statProof.admitted_claims || 0, quarantined: statProof.quarantined_cross_domain || 0 })]
+    ];
+    if (bern.mean !== null && bern.mean !== undefined) {
+      statRows.splice(4, 0, ['Empirical Bernstein (95%)', `${Number(bern.mean).toFixed(2)} [${Number(bern.lower || 0).toFixed(2)}, ${Number(bern.upper || 1).toFixed(2)}] (n=${bern.sample_size || 0})`]);
+    }
+    statRows.forEach(([k, v]) => statDl.append(node('dt', '', k), node('dd', '', v)));
+    statSec.append(statDl);
+    body.append(statSec);
+  }
+
   const vHistory = item.verdict_history || (isCurrent ? latestData?.drivers?.[vendor]?.verdict_history : null) || [];
   if (vHistory.length > 1) {
     const vhSec = node('div', 'dialog-section');

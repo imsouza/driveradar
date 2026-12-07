@@ -283,7 +283,16 @@
       'terms.p3': 'O DriveRadar não hospeda instaladores de terceiros (NVIDIA, AMD, Intel ou Microsoft) e não se responsabiliza por falhas, incompatibilidades ou perdas decorrentes da instalação desses pacotes externos.',
       'terms.h4': '4. Disponibilidade e atualizações',
       'terms.p4': 'O serviço e o aplicativo desktop são fornecidos no estado em que se encontram, podendo receber atualizações automáticas de segurança, correções e melhorias sem aviso prévio.',
-      'terms.back': '← Voltar para o painel'
+      'terms.back': '← Voltar para o painel',
+      'stat.title': 'Inferência Estatística & Crossover (Dempster-Shafer · SPRT)',
+      'stat.neff': 'Amostra independente efetiva (N_eff · Kish/Dong)',
+      'stat.neffVal': '{neff} ({clusters} clusters independentes)',
+      'stat.ds': 'Massas Dempster-Shafer (Yager)',
+      'stat.dsVal': 'Bel(Falha) {defect}% · Bel(Estável) {safe}% · Incerteza {unc}% · Conflito K {conf}%',
+      'stat.sprt': 'Teste Sequencial de Wald (SPRT α=β=0.05)',
+      'stat.weibull': 'Exposição pós-lançamento (Weibull F(t))',
+      'stat.ledger': 'Ledger Persistente & Filtro Ontológico',
+      'stat.ledgerVal': '{admitted} evidências admitidas · {quarantined} ruídos fora de escopo bloqueados'
     },
     en: {
       'page.title': 'DriveRadar — Verified driver & Windows updates',
@@ -562,7 +571,16 @@
       'terms.p3': 'DriveRadar does not host third-party installers (NVIDIA, AMD, Intel, or Microsoft) and assumes no liability for failures, incompatibilities, or losses caused by installing external packages.',
       'terms.h4': '4. Availability and updates',
       'terms.p4': 'The service and desktop application are provided as-is and may receive automatic security patches, fixes, and feature updates without prior notice.',
-      'terms.back': '← Back to dashboard'
+      'terms.back': '← Back to dashboard',
+      'stat.title': 'Statistical Inference & Crossover (Dempster-Shafer · SPRT)',
+      'stat.neff': 'Effective independent sample (N_eff · Kish/Dong)',
+      'stat.neffVal': '{neff} ({clusters} independent clusters)',
+      'stat.ds': 'Dempster-Shafer Belief Masses (Yager)',
+      'stat.dsVal': 'Bel(Defect) {defect}% · Bel(Safe) {safe}% · Uncertainty {unc}% · Conflict K {conf}%',
+      'stat.sprt': 'Wald Sequential Test (SPRT α=β=0.05)',
+      'stat.weibull': 'Post-release exposure (Weibull F(t))',
+      'stat.ledger': 'Persistent Ledger & Ontology Gate',
+      'stat.ledgerVal': '{admitted} admitted claims · {quarantined} cross-domain items quarantined'
     },
     es: {
       'page.title': 'DriveRadar — Versiones verificadas de drivers y Windows',
@@ -841,7 +859,16 @@
       'terms.p3': 'DriveRadar no aloja instaladores de terceros (NVIDIA, AMD, Intel o Microsoft) y no se responsabiliza por fallos, incompatibilidades o pérdidas derivadas de su instalación.',
       'terms.h4': '4. Disponibilidad y actualizaciones',
       'terms.p4': 'El servicio y la aplicación de escritorio se ofrecen tal cual y pueden recibir actualizaciones automáticas de seguridad y mejoras sin previo aviso.',
-      'terms.back': '← Volver al panel'
+      'terms.back': '← Volver al panel',
+      'stat.title': 'Inferencia Estadística y Crossover (Dempster-Shafer · SPRT)',
+      'stat.neff': 'Muestra independiente efectiva (N_eff · Kish/Dong)',
+      'stat.neffVal': '{neff} ({clusters} clústeres independientes)',
+      'stat.ds': 'Masas Dempster-Shafer (Yager)',
+      'stat.dsVal': 'Bel(Fallo) {defect}% · Bel(Estable) {safe}% · Incertidumbre {unc}% · Conflicto K {conf}%',
+      'stat.sprt': 'Prueba Secuencial de Wald (SPRT α=β=0.05)',
+      'stat.weibull': 'Exposición pos-lanzamiento (Weibull F(t))',
+      'stat.ledger': 'Ledger Persistente y Filtro Ontológico',
+      'stat.ledgerVal': '{admitted} evidencias admitidas · {quarantined} ruidos fuera de dominio bloqueados'
     },
     fr: {
       'page.title': 'DriveRadar — Versions vérifiées de pilotes et Windows',
@@ -1120,7 +1147,16 @@
       'terms.p3': 'DriveRadar n’héberge pas les installateurs tiers (NVIDIA, AMD, Intel ou Microsoft) et décline toute responsabilité en cas de dysfonctionnement, incompatibilité ou perte liée à leur installation.',
       'terms.h4': '4. Disponibilité et mises à jour',
       'terms.p4': 'Le service et l’application desktop sont fournis en l’état et peuvent recevoir automatiquement des correctifs de sécurité et améliorations sans préavis.',
-      'terms.back': '← Retour au tableau de bord'
+      'terms.back': '← Retour au tableau de bord',
+      'stat.title': 'Inférence Statistique & Crossover (Dempster-Shafer · SPRT)',
+      'stat.neff': 'Échantillon indépendant effectif (N_eff · Kish/Dong)',
+      'stat.neffVal': '{neff} ({clusters} clusters indépendants)',
+      'stat.ds': 'Masses de Dempster-Shafer (Yager)',
+      'stat.dsVal': 'Bel(Défaut) {defect}% · Bel(Stable) {safe}% · Incertitude {unc}% · Conflit K {conf}%',
+      'stat.sprt': 'Test Séquentiel de Wald (SPRT α=β=0.05)',
+      'stat.weibull': 'Exposition post-sortie (Weibull F(t))',
+      'stat.ledger': 'Registre Persistant & Filtre Ontologique',
+      'stat.ledgerVal': '{admitted} preuves admises · {quarantined} bruits hors domaine bloqués'
     }
   };
 
