@@ -651,8 +651,16 @@ async function checkForAppUpdates(manual = false) {
   }
   autoUpdater.autoDownload = settings.autoDownloadUpdates;
   try {
-    await autoUpdater.checkForUpdates();
-  } catch (_) {}
+    const result = await Promise.race([
+      autoUpdater.checkForUpdates(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), 20_000))
+    ]);
+    if (!result && updaterStatus.state === 'checking') {
+      setUpdaterState({ state: 'up-to-date', message: msg('upd.upToDate', { version: app.getVersion() }) });
+    }
+  } catch (err) {
+    setUpdaterState({ state: 'error', message: msg('upd.error', { msg: err?.message || 'network' }) });
+  }
   return updaterStatus;
 }
 
