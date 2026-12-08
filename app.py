@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import mimetypes
 import os
 import re
 import urllib.parse
@@ -16,19 +17,23 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 
+from radar_core.application.overview_service import OverviewProjector
 from radar_core.domain.models import (
     DomainValidationError,
     RateLimitExceededError,
     SecurityViolationError,
 )
+from radar_core.domain.release_key import ReleaseKey, UnknownVendorError, normalize_lang
 from radar_core.infrastructure.http_security import (
     WEB_CSP,
     TrustedProxyIpExtractor,
     apply_security_headers,
 )
 from radar_core.infrastructure.rate_limiter import SlidingWindowRateLimiter
-from service import SUPPORTED_LANGS, VENDORS, DriveRadarService, localize_history_entry, localize_payload
+from service import DriveRadarService, localize_history_entry, localize_payload
 
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+mimetypes.add_type("image/svg+xml", ".svg")
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 service = DriveRadarService()
 http_limiter = SlidingWindowRateLimiter()
@@ -37,7 +42,6 @@ RELEASES_DIR = Path(os.getenv("RELEASES_DIR", "releases"))
 VOTER_COOKIE_NAME = "dr_vid"
 MAX_VOTE_BODY_BYTES = 512
 _UPDATE_FILE_RE = re.compile(r"^[A-Za-z0-9._-]+$")
-_STRICT_VERSION_RE = re.compile(r"^[A-Za-z0-9._-]{1,40}$")
 _UPDATE_ALLOWED_EXTS = {".yml", ".yaml", ".exe", ".blockmap", ".zip", ".sha256"}
 
 
@@ -60,6 +64,26 @@ web = FastAPI(title="DriveRadar Web", docs_url=None, redoc_url=None, openapi_url
 async def security_headers(request, call_next):
     response = await call_next(request)
     return apply_security_headers(response, csp=WEB_CSP)
+
+
+def _enforce_rate_limit(request: Request, bucket: str, *, limit: int, window_seconds: int = 60) -> None:
+    client_ip = TrustedProxyIpExtractor.extract(request)
+    decision = http_limiter.check(f"{bucket}:{client_ip}", limit=limit, window_seconds=window_seconds)
+    if not decision.allowed:
+        raise HTTPException(
+            status_code=429,
+            detail="Rate limit exceeded",
+            headers={"Retry-After": str(decision.retry_after_seconds)},
+        )
+
+
+def _parse_release_key(vendor: str, version: str | None = None) -> ReleaseKey:
+    try:
+        return ReleaseKey.parse(vendor, version)
+    except UnknownVendorError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except DomainValidationError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _enforce_same_origin_csrf(request: Request, *, has_desktop_proof: bool) -> None:
@@ -98,20 +122,41 @@ def _set_voter_cookie(response: Response, signed_cookie: str, request: Request) 
 async def get_data(response: Response, lang: str | None = None):
     response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
     payload = await service.get_data()
-    return localize_payload(payload, lang)
+    return OverviewProjector.with_decisions(localize_payload(payload, normalize_lang(lang) if lang else None))
+
+
+@web.get("/api/overview")
+async def get_overview(response: Response, lang: str | None = None):
+    """Lean first-paint read model: one verdict per vendor, top alerts, freshness."""
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+    payload = localize_payload(await service.get_data(), normalize_lang(lang))
+    return OverviewProjector.overview(payload)
+
+
+@web.get("/api/sources")
+async def get_sources(response: Response):
+    response.headers["Cache-Control"] = "public, max-age=300"
+    return OverviewProjector.sources(await service.current_snapshot())
+
+
+@web.get("/api/vendor/{vendor}")
+async def get_vendor_detail(vendor: str, request: Request, response: Response, lang: str | None = None):
+    """Full evidence for one vendor: release, decision, assessment and compact history."""
+    key = _parse_release_key(vendor)
+    _enforce_rate_limit(request, "vendor", limit=60)
+    payload = localize_payload(await service.get_data(), normalize_lang(lang))
+    detail = OverviewProjector.vendor_detail(payload, key.vendor)
+    if detail is None:
+        raise HTTPException(status_code=404, detail="Vendor data not available yet")
+    response.headers["Cache-Control"] = "public, max-age=60, stale-while-revalidate=300"
+    return detail
 
 
 @web.get("/api/votes")
 async def get_votes_session(request: Request, response: Response):
     response.headers["Cache-Control"] = "private, no-store"
+    _enforce_rate_limit(request, "votes-session", limit=60)
     client_ip = TrustedProxyIpExtractor.extract(request)
-    decision = http_limiter.check(f"votes-session:{client_ip}", limit=60, window_seconds=60)
-    if not decision.allowed:
-        raise HTTPException(
-            status_code=429,
-            detail="Rate limit exceeded",
-            headers={"Retry-After": str(decision.retry_after_seconds)},
-        )
     voter_hash, subnet_hash, new_cookie = service.votes.resolve_identity(
         cookie_value=request.cookies.get(VOTER_COOKIE_NAME),
         desktop_proof=request.headers.get("x-driveradar-client-proof"),
@@ -119,7 +164,7 @@ async def get_votes_session(request: Request, response: Response):
     )
     if new_cookie:
         _set_voter_cookie(response, new_cookie, request)
-    snapshot = service._cache or await service.get_data()
+    snapshot = await service.current_snapshot()
     return await asyncio.to_thread(
         service.votes.open_session,
         voter_hash=voter_hash,
@@ -153,7 +198,7 @@ async def submit_vote(request: Request, response: Response):
         if new_cookie:
             _set_voter_cookie(response, new_cookie, request)
 
-        snapshot = service._cache or await service.get_data()
+        snapshot = await service.current_snapshot()
         return await asyncio.to_thread(
             service.votes.cast_vote,
             voter_hash=voter_hash,
@@ -179,22 +224,10 @@ async def submit_vote(request: Request, response: Response):
 
 @web.get("/api/history/{vendor}/{version:path}")
 async def get_history_entry(vendor: str, version: str, request: Request, response: Response, lang: str = "pt-BR"):
-    clean_vendor = vendor.strip().lower()
-    if clean_vendor not in VENDORS:
-        raise HTTPException(status_code=404, detail="Vendor not found")
-    clean_version = version.strip()
-    if not _STRICT_VERSION_RE.fullmatch(clean_version) or ".." in clean_version:
-        raise HTTPException(status_code=400, detail="Invalid version format")
-    client_ip = TrustedProxyIpExtractor.extract(request)
-    decision = http_limiter.check(f"history:{client_ip}", limit=40, window_seconds=60)
-    if not decision.allowed:
-        raise HTTPException(
-            status_code=429,
-            detail="Rate limit exceeded",
-            headers={"Retry-After": str(decision.retry_after_seconds)},
-        )
-    clean_lang = lang.strip() if lang and lang.strip() in SUPPORTED_LANGS else "pt-BR"
-    entry = await service.enrich_history_entry(clean_vendor, clean_version, lang=clean_lang)
+    key = _parse_release_key(vendor, version)
+    _enforce_rate_limit(request, "history", limit=40)
+    clean_lang = normalize_lang(lang)
+    entry = await service.enrich_history_entry(key.vendor, key.version or "", lang=clean_lang)
     if not entry:
         raise HTTPException(status_code=404, detail="History version not found")
     response.headers["Cache-Control"] = "public, max-age=300"
@@ -203,7 +236,7 @@ async def get_history_entry(vendor: str, version: str, request: Request, respons
 
 @web.get("/health")
 async def health():
-    cache = service._cache or {}
+    cache = service.cached_snapshot or {}
     drivers = cache.get("drivers") or {}
     return JSONResponse({
         "status": "ok",

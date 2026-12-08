@@ -1169,6 +1169,15 @@ class DriveRadarService:
             response["cache_age_seconds"] = int(time.monotonic() - self._cache_time)
             return response
 
+    @property
+    def cached_snapshot(self) -> dict[str, Any] | None:
+        """In-memory snapshot without triggering any collection (for health probes)."""
+        return self._cache
+
+    async def current_snapshot(self) -> dict[str, Any]:
+        """Return the in-memory snapshot, loading it on first use (no forced refresh)."""
+        return self._cache or await self.get_data()
+
     async def refresh_advisor(self) -> None:
         if not self.advisor.enabled or not self._cache:
             return
