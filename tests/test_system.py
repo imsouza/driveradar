@@ -616,6 +616,9 @@ class RegistryAndFrontendTests(unittest.TestCase):
             self.assertIn(theme_name, desktop_main)
         for marker in ("risk-critical", "critical-badge", "localizeAssessment", "localizeSummary"):
             self.assertIn(marker, desktop_renderer + desktop_css)
+        # Server decisions are built from the pt-BR snapshot; the desktop must re-derive
+        # their text from the assessment localized to the UI language.
+        self.assertIn("localizeDecisionText(item.decision, assess)", desktop_renderer)
 
         desktop_html = (root / "desktop/src/renderer/index.html").read_text(encoding="utf-8")
         desktop_main_src = (root / "desktop/src/main.js").read_text(encoding="utf-8")
@@ -1072,7 +1075,7 @@ class SoakMaturityAndSeniorQATests(unittest.TestCase):
     def test_desktop_v140_parity_escalation_and_api_guard_markers(self):
         root = Path(__file__).parents[1]
         pkg = json.loads((root / "desktop/package.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["version"], "2.1.1")
+        self.assertEqual(pkg["version"], "2.1.2")
         main_js = (root / "desktop/src/main.js").read_text(encoding="utf-8")
         preload_js = (root / "desktop/src/preload.js").read_text(encoding="utf-8")
         renderer_js = (root / "desktop/src/renderer/renderer.js").read_text(encoding="utf-8")

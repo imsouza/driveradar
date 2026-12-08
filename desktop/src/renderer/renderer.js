@@ -719,8 +719,47 @@ function verdictIconNode(verdict) {
 }
 
 /** Server-side decision (DriveRadar API >= 4.0) with a conservative fallback for older servers. */
+// The server decides the verdict from the canonical (pt-BR) snapshot, so its
+// reason/headline/key_points are pt-BR. Re-derive those texts from the
+// assessment already localized for the UI language, mirroring
+// ReleaseDecisionPolicy (radar_core/domain/decision.py).
+const MAX_KEY_POINTS = 3;
+function cleanTexts(values, limit = MAX_KEY_POINTS) {
+  const out = [];
+  if (!Array.isArray(values)) return out;
+  for (const value of values) {
+    const raw = value && typeof value === 'object' ? value.text : value;
+    const text = String(raw || '').split(/\s+/).filter(Boolean).join(' ');
+    if (text && !out.includes(text)) out.push(text.slice(0, 240));
+    if (out.length >= limit) break;
+  }
+  return out;
+}
+
+function localizeDecisionText(decision, assess) {
+  // Empty reason/headline means the advisor text was not grounded: nothing to translate.
+  if (!assess || (!decision.reason && !decision.headline)) return decision;
+  const reason = cleanTexts([assess.recommendation?.reason], 1)[0] || decision.reason;
+  const headline = cleanTexts([assess.headline], 1)[0] || decision.headline;
+  let points;
+  if (decision.verdict === 'avoid' || decision.verdict === 'wait') {
+    points = cleanTexts(assess.risk_assessment?.critical_reasons);
+    if (!points.length) points = cleanTexts(assess.risk_signals);
+  } else {
+    points = cleanTexts(assess.positive_signals);
+    if (!points.length) points = cleanTexts(assess.highlights);
+    if (decision.caveat) points = [...points.slice(0, MAX_KEY_POINTS - 1), ...cleanTexts(assess.risk_signals, 1)];
+  }
+  return {
+    ...decision,
+    reason: reason.slice(0, 360),
+    headline: headline.slice(0, 200),
+    key_points: points.length ? points.slice(0, MAX_KEY_POINTS) : (decision.key_points || [])
+  };
+}
+
 function resolveDecision(item, assess) {
-  if (item?.decision?.verdict) return item.decision;
+  if (item?.decision?.verdict) return localizeDecisionText(item.decision, assess);
   const riskInfo = resolveRisk(assess);
   const maturity = assess?.maturity || item?.maturity || {};
   let verdict = ACTION_TO_VERDICT[riskInfo.action] || 'wait';
