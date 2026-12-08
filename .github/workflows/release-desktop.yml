@@ -64,16 +64,15 @@ jobs:
           body: |
             ## DriveRadar Desktop for Windows (${{ github.ref_name }})
 
-            - **Scientific Statistical Crossover & Sequential Reliability Engine (`v2.0`)**: Replaces stochastic LLM risk scoring and blind timer graduation with deterministic mathematical inference — **Dong-Kish Source Dependence Discounting ($N_{\text{eff}}$)**, **Dempster-Shafer / Yager Belief & Conflict Fusion ($Bel, Pl, U, K$)**, **Wald's Sequential Probability Ratio Test (SPRT $\alpha=\beta=0.05$)**, **Weibull Post-Release Exposure ($F(t)$)**, **BerryBrain Empirical Bernstein 95% Support Intervals**, **Schmitt-Trigger Hysteresis**, **Ontology Cross-Domain Quarantine**, and a **Persistent SQLite Provenance Ledger** (plus headless BerryBrain REST API v1 sidecar adapter).
-            - **Local Machine Hardware & OS Version Scanner**: Automatically detects the GPU drivers (**NVIDIA GeForce**, **AMD Radeon Adrenalin**, **Intel Arc/Graphics**) and **Windows 10/11 Installed KB** on your PC via native `reg.exe` (`CurrentVersion` + CBS `RollupFix`), Windows Update History COM, `os.release()`, `nvidia-smi`, and Microsoft's 689-build official `OS Build → KB` catalog.
-            - **Telemetry Dashboard**: Dedicated *Dashboard* tab with interactive vector SVG charts tracking historical risk score evolution (`0–100`), known issues vs. applied fixes per version, alert severity donut & defect taxonomy, and vendor reliability scorecards.
-            - **Uniform Main Driver Grid**: Strictly equal-sized 2×2 driver cards (`grid-auto-rows: 1fr`) with concise clamped summaries, floating vote reason popover, and one-click *Details* modal drill-down.
-            - **Native Windows Download Manager**: Clicking *Download* on NVIDIA, AMD, or Intel drivers opens the native Windows Save dialog with live taskbar & banner progress, AMD `Referer` header support, and one-click *Show in folder* — plus instant app update progress without blockmap stalls.
-            - **Redesigned Bento Desktop UI & Complete Crossover Sources Directory**: 4-KPI summary strip, 2-column Bento layout for Settings, Alerts, and About, unified soak progress inside verdict cards, sidebar counters, and an interactive directory of all 60+ Crossover sources with search, filter pills, and live latency in *About*.
-            - **Dual-Track Community Validation**: Validate driver risk assessments (*Makes sense* vs. *Doesn't make sense* with structured reason tags including false positives and hardware symptoms) and security alerts (*Useful* vs. *False positive*) directly from Windows Desktop or Web — backed by Wilson confidence intervals, `/24` & `/64` subnet Sybil protection, and a strict Zero-Override rule that never weakens deterministic `Critical` or 96h `Observing` verdicts.
-            - **End-to-End Security Hardening**: Strict renderer CSP (`style-src 'self'; connect-src 'none'`), Windows DPAPI (`safeStorage`) encrypted voter proofs, immutable official HTTPS API and updater origins, denied permission/navigation handlers, and zero npm supply-chain vulnerabilities.
-            - **Deterministic 96-Hour Soak Engine & Escalation Alerts**: Newly released drivers stay in `Observing` mode for 96h with a live progress bar and trigger native Windows notifications if a driver escalates to `Critical` or `High` post-launch.
-            - **Installer (`DriveRadar-Setup-*.exe`) & Portable (`DriveRadar-Portable-*.exe`)**: Automatic background updates via `https://optlabs.com.br/driveradar/updates/`, 4 languages (`en`, `pt-BR`, `es`, `fr`), and 6 curated themes + OS sync.
+            **Posso atualizar meu driver?** Uma resposta clara para NVIDIA GeForce, AMD Radeon, Intel Arc e Windows 11.
+
+            - **New DriveRadar brand**: new logo, app/tray icons and a refreshed palette in the default Graphite and Light themes.
+            - **Verdict-first driver cards**: each vendor shows one plain verdict — *Safe to install*, *Under observation*, *Wait* or *Don't install* — with one sentence of why, key points, soak progress and recent escalations.
+            - **Single source of truth**: verdicts come from the server-side `ReleaseDecisionPolicy` (statistical verdict first, AI may only escalate), with a conservative fallback for older servers.
+            - **Honest data states**: stale or unconfirmed sources are labelled explicitly instead of showing "0 sources".
+            - **Download only when it makes sense**: the download button appears for *install* / *under observation* verdicts; details stay one click away.
+            - Server-side fixes: no more truncated critical reasons, syndicated articles counted once, marketing posts no longer shown as security alerts.
+            - Installer (`DriveRadar-Setup-*.exe`) and portable (`DriveRadar-Portable-*.exe`), automatic updates via `https://optlabs.com.br/driveradar/updates/`, 4 languages.
           files: |
             desktop/dist/latest.yml
             desktop/dist/*.exe
