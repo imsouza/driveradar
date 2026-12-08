@@ -616,6 +616,9 @@ class RegistryAndFrontendTests(unittest.TestCase):
             self.assertIn(theme_name, desktop_main)
         for marker in ("risk-critical", "critical-badge", "localizeAssessment", "localizeSummary"):
             self.assertIn(marker, desktop_renderer + desktop_css)
+        # Server decisions are built from the pt-BR snapshot; the desktop must re-derive
+        # their text from the assessment localized to the UI language.
+        self.assertIn("localizeDecisionText(item.decision, assess)", desktop_renderer)
 
         desktop_html = (root / "desktop/src/renderer/index.html").read_text(encoding="utf-8")
         desktop_main_src = (root / "desktop/src/main.js").read_text(encoding="utf-8")
