@@ -243,7 +243,7 @@ _NOTES_FOOTER_STOP_RE = re.compile(
     re.I,
 )
 _CLAUSE_BOUNDARY_RE = re.compile(
-    r"(?:[.;!?]+|\s+(?:mas|por[eé]m|contudo|entretanto|no\s+entanto|but|however|yet|"
+    r"(?:[;!?]+|\.+(?!\d)|\s+(?:mas|por[eé]m|contudo|entretanto|no\s+entanto|but|however|yet|"
     r"whereas|while\s+introducing|pero|sin\s+embargo|mais|cependant)\s+)",
     re.I,
 )
@@ -501,8 +501,8 @@ class DeterministicClaimExtractor:
                 "title": alert.get("title"),
                 "summary": alert.get("summary") or "",
                 "url": alert.get("link"),
-                "publisher": alert.get("source"),
-                "tier": "authority" if "cisa" in str(alert.get("source") or "").lower() else "established",
+                "publisher": alert.get("publisher") or alert.get("source"),
+                "tier": alert.get("tier") or ("authority" if "cisa" in str(alert.get("source") or "").lower() else "established"),
                 "published_at": alert.get("published_at"),
             })
 

@@ -544,6 +544,8 @@ class SourceHub:
                         "summary": summary,
                         "link": f"https://nvd.nist.gov/vuln/detail/{item.get('cveID')}",
                         "source": source.name,
+                        "publisher": source.publisher,
+                        "tier": source.tier,
                         "published_at": pub_dt.isoformat() if pub_dt else item.get("dateAdded"),
                         "vendors": vendors,
                         "severity": "critical",
@@ -566,14 +568,21 @@ class SourceHub:
             if pub_dt and pub_dt < cutoff_dt:
                 continue
             combined = f"{title} {summary}"
+            severity = _classify_alert_severity(combined, source)
+            if severity == "info":
+                # Generic mentions of "security"/"advisory" without a concrete defect or
+                # vulnerability signal are marketing noise, not actionable alerts.
+                continue
             alert_item = {
                 "title": title,
                 "summary": summary[:220],
                 "link": str(entry.get("link", ""))[:500],
                 "source": source.name,
+                "publisher": source.publisher,
+                "tier": source.tier,
                 "published_at": pub_dt.isoformat() if pub_dt else raw_pub,
                 "vendors": _match_vendors(combined),
-                "severity": _classify_alert_severity(combined, source),
+                "severity": severity,
             }
             alert_item["id"] = AlertTargetIdBuilder.build(alert_item)
             alerts.append(alert_item)

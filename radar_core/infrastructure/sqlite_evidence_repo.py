@@ -88,6 +88,8 @@ class SqliteEvidenceLedgerRepository:
                     ON CONFLICT(claim_hash) DO UPDATE SET
                         last_seen_at = excluded.last_seen_at,
                         seen_count = evidence_claims.seen_count + 1,
+                        title = excluded.title,
+                        excerpt = excluded.excerpt,
                         severity_weight = MAX(evidence_claims.severity_weight, excluded.severity_weight)
                     """,
                     (
