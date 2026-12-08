@@ -1306,3 +1306,10 @@ body { font-family: "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, sans
 .card.vcard .verdict-box p.verdict-copy { -webkit-line-clamp: 3; min-height: 0; }
 /* Per-card soak progress replaces the long global maturation explainer. */
 #tab-drivers .observation-tip { display: none; }
+
+/* Manual update check feedback */
+#settings-updater-msg { display: block; margin-top: .15rem; }
+.updater-msg-flash { color: var(--safe); animation: updater-flash 1.2s ease-out; }
+.updater-msg-error { color: var(--danger); }
+@keyframes updater-flash { from { background: var(--safe-soft); } to { background: transparent; } }
+@media (prefers-reduced-motion: reduce) { .updater-msg-flash { animation: none; } }

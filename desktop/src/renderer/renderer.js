@@ -1805,14 +1805,14 @@ function renderSettings() {
 
   const updBox = node('div', 'updater-box');
   const updInfo = node('div');
-  updInfo.append(node('strong', '', `DriveRadar v${currentAppInfo?.version || '2.0.0'}`));
+  updInfo.append(node('strong', '', `DriveRadar v${currentAppInfo?.version || ''}`));
   const updMsg = node('small', '', currentAppInfo?.updater?.message || '');
   updMsg.id = 'settings-updater-msg';
   updInfo.append(updMsg);
   const updActions = node('div', 'banner-actions');
   const checkBtn = node('button', 'btn-outline', tr('settings.checkBtn'));
   checkBtn.type = 'button';
-  checkBtn.addEventListener('click', () => window.driveRadar.checkAppUpdates());
+  checkBtn.addEventListener('click', () => runManualUpdateCheck(checkBtn));
   const installBtn = node('button', 'btn-accent', tr('banner.install'));
   installBtn.type = 'button';
   installBtn.id = 'settings-updater-install';
@@ -2107,6 +2107,37 @@ function renderDownloadBanner(status) {
     revealBtn.hidden = true;
     cancelBtn.hidden = true;
     dismissBtn.hidden = false;
+  }
+}
+
+// Manual "Check for updates": visible busy state + always-fresh result line,
+// so repeating a check that returns the same answer still gives feedback.
+async function runManualUpdateCheck(btn) {
+  const label = btn.textContent;
+  const msgEl = $('#settings-updater-msg');
+  btn.disabled = true;
+  btn.textContent = tr('upd.checking');
+  if (msgEl) {
+    msgEl.classList.remove('updater-msg-flash', 'updater-msg-error');
+    msgEl.textContent = tr('upd.checking');
+  }
+  let status = null;
+  try {
+    status = await window.driveRadar.checkAppUpdates();
+  } catch (err) {
+    status = { state: 'error', message: tr('upd.error', { msg: err?.message || 'network' }) };
+  } finally {
+    btn.disabled = false;
+    btn.textContent = label;
+  }
+  if (msgEl && status?.message) {
+    const time = new Date().toLocaleTimeString(activeLang(), { hour: '2-digit', minute: '2-digit' });
+    msgEl.textContent = `${status.message} · ${time}`;
+    void msgEl.offsetWidth;
+    msgEl.classList.add(status.state === 'error' ? 'updater-msg-error' : 'updater-msg-flash');
+  }
+  if (status && ['available', 'downloading', 'downloaded'].includes(status.state)) {
+    renderUpdaterBanner(status);
   }
 }
 
