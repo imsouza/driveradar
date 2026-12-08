@@ -72,7 +72,7 @@ _CONCESSIVE_OPENER_RE = re.compile(
     re.I,
 )
 _CLAUSE_SPLIT_RE = re.compile(
-    r"(?:[.;!?]+|\s+(?:mas|por[eé]m|contudo|todavia|entretanto|no\s+entanto|"
+    r"(?:[;!?]+|\.+(?!\d)|\s+(?:mas|por[eé]m|contudo|todavia|entretanto|no\s+entanto|"
     r"but|however|yet|whereas|pero|sin\s+embargo|mais|cependant|toutefois|pourtant)\s+|"
     r",\s*(?:mas|por[eé]m|but|however|yet|mais|pero|now|agora|users?\b|usu[aá]rios?\b|"
     r"h[aá]\s+relatos|there\s+are|relatos?\b|reports?\b)|"
@@ -626,7 +626,7 @@ class AIAdvisorPool:
             record = {
                 "id": evidence_id,
                 "vendor": "security",
-                "publisher": _text(alert.get("source"), 80),
+                "publisher": _text(alert.get("publisher") or alert.get("source"), 80),
                 "tier": "alert",
                 "version": "",
                 "url": _text(alert.get("link"), 500),
@@ -839,6 +839,14 @@ class AIAdvisorPool:
                     "tier": item.get("tier"),
                 }
 
+            def unique_citations(ids: list[str]) -> list[dict[str, Any]]:
+                # One article syndicated through several feeds must be cited once.
+                by_url: dict[str, dict[str, Any]] = {}
+                for evidence_id in ids:
+                    item = citation(allowed[evidence_id])
+                    by_url.setdefault(str(item.get("url") or evidence_id), item)
+                return list(by_url.values())
+
             def evidence_ids(value: Any) -> list[str]:
                 if not isinstance(value, list):
                     return []
@@ -855,7 +863,7 @@ class AIAdvisorPool:
                     claim = _text(value.get("text"), 240)
                     ids = evidence_ids(value.get("evidence_ids"))
                     if claim and ids:
-                        grounded.append({"text": claim, "citations": [citation(allowed[item]) for item in ids]})
+                        grounded.append({"text": claim, "citations": unique_citations(ids)})
                 return grounded
 
             summary_ids = evidence_ids(row.get("summary_evidence_ids"))
@@ -884,7 +892,7 @@ class AIAdvisorPool:
                 rec_confidence = raw_conf if raw_conf in {"alta", "media", "baixa"} else "media"
                 target_audience = _text(raw_recommendation.get("target_audience"), 140) or "Usuários do hardware compatível"
                 recommendation_reason = _text(raw_recommendation.get("reason"), 360) or "Decisão baseada nas fontes técnicas citadas."
-                recommendation_citations = [citation(allowed[item]) for item in recommendation_ids]
+                recommendation_citations = unique_citations(recommendation_ids)
 
             for signal in [*highlights, *positive, *risks, *watch]:
                 citations.extend(signal["citations"])

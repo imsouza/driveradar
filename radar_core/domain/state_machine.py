@@ -217,7 +217,13 @@ class VerdictStateMachine:
 
         critical_reasons: list[str] = []
         if eff_level == "critical":
+            seen_urls: set[str] = set()
             for c in [*primary_critical_claims, *defect_claims]:
+                url = str(c.get("url") or "").strip()
+                if url and url in seen_urls:
+                    continue  # syndicated copies of one article count once
+                if url:
+                    seen_urls.add(url)
                 title_or_exc = str(c.get("excerpt") or c.get("title") or "").strip()
                 pub = str(c.get("publisher") or "").strip()
                 formatted = f"[{pub}] {title_or_exc}" if pub and pub.lower() not in title_or_exc.lower() else title_or_exc

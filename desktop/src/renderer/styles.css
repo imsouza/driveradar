@@ -1197,3 +1197,112 @@ button.kpi-card:hover { border-color: var(--teal); background: var(--surface-2);
   .kpi-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .driver-grid, .history-grid, .alert-grid, .settings-grid, .about-top-grid, .sources-grid, .dash-grid-2, .taxonomy-split { grid-template-columns: 1fr; }
 }
+
+/* ==========================================================================
+   DriveRadar brand layer (v2.1) — shared visual language with the web app.
+   Overrides the default Graphite + Light themes with the brand palette and
+   adds verdict-first card styles. Curated themes above keep their tokens.
+   ========================================================================== */
+:root {
+  --bg: #090b12;
+  --surface: #11141d;
+  --surface-2: #181c28;
+  --line: #242938;
+  --text: #eef0f7;
+  --muted: #8d94ab;
+  --teal: #3dd68c;
+  --blue: #4db3ff;
+  --amber: #ffb547;
+  --red: #ff5c6c;
+  --brand: #8f7cff;
+  --brand-soft: rgb(143 124 255 / 14%);
+  --safe: #3dd68c; --safe-soft: rgb(61 214 140 / 12%);
+  --soak: #4db3ff; --soak-soft: rgb(77 179 255 / 12%);
+  --caution: #ffb547; --caution-soft: rgb(255 181 71 / 12%);
+  --danger: #ff5c6c; --danger-soft: rgb(255 92 108 / 13%);
+}
+:root[data-theme="light"] {
+  --bg: #f6f7fb;
+  --surface: #ffffff;
+  --surface-2: #f2f3f9;
+  --line: #e3e6ef;
+  --text: #0e1120;
+  --muted: #5d6480;
+  --teal: #129a4f;
+  --blue: #0a7fd0;
+  --amber: #c77d00;
+  --red: #dc2f45;
+  --brand: #6247f5;
+  --brand-soft: #efecff;
+  --safe: #129a4f; --safe-soft: #e6f7ed;
+  --soak: #0a7fd0; --soak-soft: #e5f2fc;
+  --caution: #c77d00; --caution-soft: #fff3dc;
+  --danger: #dc2f45; --danger-soft: #fdebed;
+}
+@media (prefers-color-scheme: light) {
+  :root[data-theme="system"] {
+    --bg: #f6f7fb; --surface: #ffffff; --surface-2: #f2f3f9; --line: #e3e6ef; --text: #0e1120; --muted: #5d6480;
+    --teal: #129a4f; --blue: #0a7fd0; --amber: #c77d00; --red: #dc2f45; --brand: #6247f5; --brand-soft: #efecff;
+    --safe: #129a4f; --safe-soft: #e6f7ed; --soak: #0a7fd0; --soak-soft: #e5f2fc;
+    --caution: #c77d00; --caution-soft: #fff3dc; --danger: #dc2f45; --danger-soft: #fdebed;
+  }
+}
+:root[data-theme="midnight"], :root[data-theme="nord"], :root[data-theme="forest"], :root[data-theme="sand"] {
+  --brand: var(--blue);
+  --brand-soft: var(--surface-2);
+  --safe: var(--teal); --safe-soft: var(--surface-2);
+  --soak: var(--blue); --soak-soft: var(--surface-2);
+  --caution: var(--amber); --caution-soft: var(--high-bg);
+  --danger: var(--red); --danger-soft: var(--critical-bg);
+}
+
+body { font-family: "Segoe UI Variable Text", "Segoe UI", Inter, system-ui, sans-serif; }
+.brand-logo { width: 30px; height: 30px; border-radius: 9px; flex-shrink: 0; }
+.sidebar-brand strong b { color: var(--brand); font-weight: inherit; }
+.nav-item.active { color: var(--brand); background: var(--brand-soft); }
+.nav-item.active .nav-badge { border-color: var(--brand); color: var(--brand); }
+
+.tone-safe { --tone: var(--safe); --tone-soft: var(--safe-soft); }
+.tone-soak { --tone: var(--soak); --tone-soft: var(--soak-soft); }
+.tone-caution { --tone: var(--caution); --tone-soft: var(--caution-soft); }
+.tone-danger { --tone: var(--danger); --tone-soft: var(--danger-soft); }
+
+.card.vcard { gap: .8rem; border-radius: 18px; min-height: 0; }
+.card.vcard.risk-critical { border-color: color-mix(in srgb, var(--danger) 45%, var(--line)); }
+.card.vcard .card-head h2 { color: var(--text); text-transform: none; letter-spacing: -.01em; font-size: .98rem; }
+.card.vcard .ver-row { margin: 0; }
+.card.vcard .verdict-box {
+  flex: 0 0 auto; min-height: 0;
+  display: flex; flex-direction: row; gap: .8rem; align-items: flex-start;
+  margin: 0; padding: .9rem 1rem;
+  border: 1px solid color-mix(in srgb, var(--tone) 30%, transparent);
+  border-left-width: 1px;
+  border-radius: 14px;
+  background: var(--tone-soft);
+}
+.card.vcard .verdict-box strong.verdict-label {
+  margin: 0 0 .15rem; font-size: 1.12rem; font-weight: 750; letter-spacing: -.02em;
+  color: var(--tone); white-space: normal;
+}
+.card.vcard .verdict-box p.verdict-copy { color: var(--text); font-size: .8rem; }
+.verdict-body { min-width: 0; }
+.vicon {
+  display: inline-grid; place-items: center; flex-shrink: 0;
+  width: 32px; height: 32px; border-radius: 50%;
+  background: var(--tone); color: var(--bg);
+}
+.vicon svg { width: 18px; height: 18px; }
+.key-points { margin: 0; padding: 0; list-style: none; display: grid; gap: .35rem; }
+.key-points li {
+  position: relative; padding-left: 1.05rem; font-size: .78rem; color: var(--muted); line-height: 1.45;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden;
+}
+.key-points li::before { content: ""; position: absolute; left: .2rem; top: .5rem; width: 6px; height: 6px; border-radius: 50%; background: var(--tone); }
+.stale-pill { padding: .12rem .5rem; border-radius: 999px; background: var(--caution-soft); color: var(--caution); font-size: .66rem; font-weight: 700; }
+.trust-line { color: var(--muted); font-size: .72rem; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card.vcard .btn-download { background: var(--brand); border-color: var(--brand); color: var(--bg); font-weight: 700; }
+.card.vcard .btn-download:hover { filter: brightness(1.08); }
+.verdict-change-banner.escalated { border-radius: 10px; }
+.card.vcard .verdict-box p.verdict-copy { -webkit-line-clamp: 3; min-height: 0; }
+/* Per-card soak progress replaces the long global maturation explainer. */
+#tab-drivers .observation-tip { display: none; }
