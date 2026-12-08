@@ -696,6 +696,56 @@ function renderSidebarVersions(data) {
   });
 }
 
+const VERDICT_TONE = { install: 'safe', observe: 'soak', wait: 'caution', avoid: 'danger' };
+const VERDICT_GLYPH = { install: 'M5 12.5l4.5 4.5L19 7.5', observe: 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z', wait: 'M9 6.5v11M15 6.5v11', avoid: 'M7 7l10 10M17 7L7 17' };
+const ACTION_TO_VERDICT = { install: 'install', observe: 'observe', wait: 'wait', do_not_install: 'avoid' };
+
+function verdictIconNode(verdict) {
+  const ns = 'http://www.w3.org/2000/svg';
+  const wrap = node('span', `vicon tone-${VERDICT_TONE[verdict] || 'caution'}`);
+  const svg = document.createElementNS(ns, 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  svg.setAttribute('fill', 'none');
+  svg.setAttribute('stroke', 'currentColor');
+  svg.setAttribute('stroke-width', '2.6');
+  svg.setAttribute('stroke-linecap', 'round');
+  svg.setAttribute('stroke-linejoin', 'round');
+  svg.setAttribute('aria-hidden', 'true');
+  const path = document.createElementNS(ns, 'path');
+  path.setAttribute('d', VERDICT_GLYPH[verdict] || VERDICT_GLYPH.wait);
+  svg.append(path);
+  wrap.append(svg);
+  return wrap;
+}
+
+/** Server-side decision (DriveRadar API >= 4.0) with a conservative fallback for older servers. */
+function resolveDecision(item, assess) {
+  if (item?.decision?.verdict) return item.decision;
+  const riskInfo = resolveRisk(assess);
+  const maturity = assess?.maturity || item?.maturity || {};
+  let verdict = ACTION_TO_VERDICT[riskInfo.action] || 'wait';
+  if (assess?.status !== 'ready') verdict = maturity.in_quarantine ? 'observe' : 'wait';
+  return {
+    verdict,
+    tone: VERDICT_TONE[verdict],
+    risk_level: riskInfo.level,
+    risk_score: riskInfo.score,
+    confidence: Number(item?.verification?.score || 0) >= 72 ? 'high' : 'medium',
+    reason_code: verdict === 'observe' ? 'soaking' : 'insufficient_evidence',
+    reason: assess?.recommendation?.reason || '',
+    key_points: [],
+    caveat: verdict === 'install' && ['moderate', 'high'].includes(riskInfo.level),
+    data_fresh: item?.source_status !== 'stale',
+    soak: maturity.in_quarantine ? { day: maturity.soak_day || 1, total_days: maturity.window_days || 4, remaining_hours: maturity.remaining_hours || 0, progress_pct: maturity.progress_pct || 0 } : null,
+    escalation: null
+  };
+}
+
+function decisionLabel(decision) {
+  if (decision.verdict === 'install' && decision.caveat) return tr('ui.verdict.installCaveat');
+  return tr(`ui.verdict.${decision.verdict}`);
+}
+
 function renderDrivers(data) {
   renderKpiStrip(data);
   const grid = $('#driver-grid');
@@ -710,13 +760,10 @@ function renderDrivers(data) {
   listToRender.forEach((vendor) => {
     const item = drivers[vendor] || {};
     const ver = item.verification || {};
-    const score = Number(ver.score || 0);
-    const tone = scoreTone(score);
     const assess = localizeAssessment(assessments[vendor], lang);
-    const riskInfo = resolveRisk(assess);
-    const maturity = assess?.maturity || item.maturity || {};
-    const isCritical = assess?.status === 'ready' && (riskInfo.level === 'critical' || riskInfo.action === 'do_not_install');
-    const card = node('article', `card${isCritical ? ' risk-critical' : ''}`);
+    const decision = resolveDecision(item, assess);
+    const tone = VERDICT_TONE[decision.verdict] || 'caution';
+    const card = node('article', `card vcard tone-${tone}${decision.verdict === 'avoid' ? ' risk-critical' : ''}`);
 
     const head = node('div', 'card-head');
     const headLeft = node('div', 'card-head-left');
@@ -728,7 +775,11 @@ function renderDrivers(data) {
       headLeft.append(localPill);
     }
     head.append(headLeft);
-    head.append(node('span', `score-label ${tone}`, `${score}% · ${localizeConfidence(ver.label, score)}`));
+    if (!decision.data_fresh) {
+      const stale = node('span', 'stale-pill', tr('ui.card.stale'));
+      stale.title = tr('ui.card.staleTitle');
+      head.append(stale);
+    }
     card.append(head);
 
     const verRow = node('div', 'ver-row');
@@ -742,93 +793,68 @@ function renderDrivers(data) {
     verRow.append(metaSmall);
     card.append(verRow);
 
-    const meter = node('progress', `meter-progress ${tone}`.trim());
-    meter.max = 100;
-    meter.value = Math.max(2, score);
-    card.append(meter);
-
-    const conflicts = ver.conflicts || [];
-    const rec = assess?.recommendation;
-    const action = isCritical ? 'do_not_install' : (rec?.action || (maturity.in_quarantine ? 'observe' : 'wait'));
-    const vBoxClass = isCritical
-      ? 'verdict-box clickable critical do_not_install'
-      : `verdict-box clickable ${action}${riskInfo.level === 'high' ? ' high' : ''}`;
-    const vBox = node('div', vBoxClass);
-    if (item.version) {
-      vBox.addEventListener('click', () => openCurrentDriverDetails(vendor));
-    }
-    const vTop = node('div', 'verdict-top');
-    vTop.append(node('small', '', tr('drivers.rec')));
-    const vBadges = node('div', 'verdict-badges');
-    if (isCritical) {
-      vBadges.append(node('span', 'critical-badge', tr('action.criticalBadge')));
-    } else if (action === 'observe' && maturity.soak_day) {
-      vBadges.append(node('span', 'pill-blue', tr('action.observeDay', { day: maturity.soak_day, total: maturity.window_days || 4 })));
-    }
-    if (assess?.risk_assessment?.level) {
-      vBadges.append(node('span', `risk-pill risk-${riskInfo.level}`, tr('risk.scoreLabel', { level: tr(`risk.${riskInfo.level}`), score: riskInfo.score })));
-    }
-    vTop.append(vBadges);
-    vBox.append(vTop);
-    vBox.append(node('strong', '', localizeAction(action)));
-    const reasonText = rec?.reason || assess?.headline || tr('drivers.waitingReview');
+    const vBox = node('div', `verdict-box clickable verdict-${decision.verdict} tone-${tone}`);
+    if (item.version) vBox.addEventListener('click', () => openCurrentDriverDetails(vendor));
+    vBox.append(verdictIconNode(decision.verdict));
+    const vBody = node('div', 'verdict-body');
+    vBody.append(node('strong', 'verdict-label', decisionLabel(decision)));
+    const reasonText = decision.reason || tr(`ui.reason.${decision.reason_code || 'insufficient_evidence'}`);
     const copyP = node('p', 'verdict-copy', reasonText);
     copyP.title = reasonText;
-    vBox.append(copyP);
-
-    if (maturity.in_quarantine && !maturity.security_bypass && !isCritical && riskInfo.level !== 'high') {
-      const pct = Number(maturity.progress_pct || 25);
-      const remHours = Math.max(1, Math.round(Number(maturity.remaining_hours || 48)));
-      const soakWrap = node('div', 'soak-inline');
-      soakWrap.append(node('small', '', `${tr('drivers.soakTitle', { day: maturity.soak_day || 1, total: maturity.window_days || 4, pct })} · ~${remHours}h`));
-      const bar = node('progress', 'meter-progress soak');
-      bar.max = 100;
-      bar.value = pct;
-      soakWrap.append(bar);
-      vBox.append(soakWrap);
-    } else if (item.verdict_change && item.verdict_change.from_action && item.verdict_change.to_action) {
-      const vc = item.verdict_change;
-      const key = vc.escalated ? 'drivers.verdictEscalated' : 'drivers.verdictChanged';
-      vBox.append(node(
-        'div',
-        `verdict-change-banner${vc.escalated ? ' escalated' : ''}`,
-        tr(key, { from: localizeAction(vc.from_action), to: localizeAction(vc.to_action) })
-      ));
-    } else if (isCritical && riskInfo.critical_reasons.length) {
-      vBox.append(node('div', 'verdict-foot-note critical', tr('drivers.criticalCountHint', { count: riskInfo.critical_reasons.length })));
-    } else if (conflicts.length) {
-      vBox.append(node('div', 'verdict-foot-note conflict', `⚡ ${tr('drivers.newerReported', { version: conflicts[0].version })}`));
-    } else {
-      vBox.append(node('div', 'verdict-foot-note', tr('drivers.crossCountHint', { count: (ver.agreements || []).length })));
-    }
+    vBody.append(copyP);
+    vBox.append(vBody);
     card.append(vBox);
 
-    if (item.version) {
-      card.append(buildDriverVoteBar(vendor, item.version, item.community));
+    if (decision.escalation) {
+      card.append(node('div', 'verdict-change-banner escalated', tr('ui.card.escalated', {
+        from: tr(`ui.verdict.${decision.escalation.from_verdict}`),
+        to: tr(`ui.verdict.${decision.escalation.to_verdict}`),
+        ago: formatDate(decision.escalation.changed_at)
+      })));
     }
 
+    if (decision.soak) {
+      const soakWrap = node('div', 'soak-inline');
+      const remaining = Math.ceil(Number(decision.soak.remaining_hours || 0));
+      soakWrap.append(node('small', '', `${tr('ui.card.soakDay', { day: decision.soak.day, total: decision.soak.total_days })}${remaining > 0 ? ` · ${tr('ui.card.soakRemaining', { hours: remaining })}` : ''}`));
+      const bar = node('progress', 'meter-progress soak');
+      bar.max = 100;
+      bar.value = Math.max(2, Number(decision.soak.progress_pct || 0));
+      soakWrap.append(bar);
+      card.append(soakWrap);
+    }
+
+    const points = (decision.key_points || []).slice(0, 2);
+    if (points.length) {
+      const list = node('ul', 'key-points');
+      points.forEach((text) => list.append(node('li', '', text)));
+      card.append(list);
+    }
+
+    if (item.version) card.append(buildDriverVoteBar(vendor, item.version, item.community));
+
     const foot = node('div', 'card-foot');
+    const count = Number(ver.independent_publishers || 0);
+    const conf = tr(`ui.trust.${['high', 'medium', 'low'].includes(decision.confidence) ? decision.confidence : 'low'}`);
+    let trustText = count === 1 ? tr('ui.trust.lineOne', { conf }) : tr('ui.trust.line', { conf, count });
+    if (!decision.data_fresh) trustText = tr('ui.trust.stale');
+    else if (!count) trustText = tr('ui.trust.none');
+    foot.append(node('small', 'trust-line', trustText));
     const links = node('div', 'link-row');
-    if (item.official_url) {
-      const labelText = vendor === 'windows' ? tr('drivers.officialPage') : `⬇ ${tr('drivers.download').replace(/\s*↗$/, '')}`;
-      const dl = node('button', 'btn-download', labelText);
-      dl.type = 'button';
-      dl.addEventListener('click', () => window.driveRadar.downloadDriver(item.official_url));
-      links.append(dl);
-    }
-    if (item.release_notes_url) {
-      const rn = node('button', 'link-btn muted', tr('drivers.notes'));
-      rn.type = 'button';
-      rn.addEventListener('click', () => window.driveRadar.openExternal(item.release_notes_url));
-      links.append(rn);
-    }
-    foot.append(links);
     if (item.version) {
       const btn = node('button', 'btn-outline', tr('drivers.details'));
       btn.type = 'button';
       btn.addEventListener('click', () => openCurrentDriverDetails(vendor));
-      foot.append(btn);
+      links.append(btn);
     }
+    const downloadUrl = item.download_link || item.official_url;
+    if (downloadUrl && ['install', 'observe'].includes(decision.verdict)) {
+      const dl = node('button', 'btn-download', vendor === 'windows' ? tr('drivers.officialPage') : tr('drivers.download').replace(/\s*↗$/, ''));
+      dl.type = 'button';
+      dl.addEventListener('click', () => window.driveRadar.downloadDriver(downloadUrl));
+      links.append(dl);
+    }
+    foot.append(links);
     card.append(foot);
     grid.append(card);
   });

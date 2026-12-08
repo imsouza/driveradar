@@ -573,28 +573,33 @@ class RegistryAndFrontendTests(unittest.TestCase):
         root = Path(__file__).parents[1]
         script = (root / "static/js/app.js").read_text(encoding="utf-8")
         page = (root / "static/index.html").read_text(encoding="utf-8")
-        css = (root / "static/css/style.css").read_text(encoding="utf-8")
+        css = (root / "static/css/driveradar.css").read_text(encoding="utf-8")
         server = (root / "app.py").read_text(encoding="utf-8")
         worker = (root / "static/service-worker.js").read_text(encoding="utf-8")
         analytics = (root / "static/js/analytics.js").read_text(encoding="utf-8")
         self.assertNotIn("innerHTML", script)
         self.assertNotIn("script-src 'self' 'unsafe-inline'", server)
-        self.assertIn("history-dialog", page)
-        self.assertIn("overflow-y: scroll", css)
+        # Verdict-first UI consumes server-side decisions instead of re-deriving risk rules.
+        self.assertIn("/overview?lang=", script)
+        self.assertIn("decision.verdict", script)
+        self.assertNotIn("resolveRisk", script)
+        for verdict in ("install", "observe", "wait", "avoid"):
+            self.assertIn(f"verdict.{verdict}", (root / "static/js/i18n.js").read_text(encoding="utf-8"))
+        self.assertIn("detail-drawer", page)
+        self.assertIn("notify-dialog", page)
         self.assertIn("Notification.requestPermission", script)
-        self.assertIn("ALERT_PREFS_KEY", script)
+        self.assertIn("PREFS_KEY", script)
         self.assertIn("vulnerabilities", script)
-        self.assertIn("alert-category-all", page)
-        self.assertIn("RESULTADO DO CROSSOVER", script)
-        self.assertIn("O QUE AS FONTES DIZEM", script)
-        self.assertIn("RECOMENDAÇÃO", script)
-        self.assertIn("FONTES CRUZADAS", script)
-        self.assertIn("do_not_install", script)
-        self.assertNotIn("advisor.provider", script)
+        self.assertIn("overflow-y: auto", css)
+        for tone in ("safe", "soak", "caution", "danger"):
+            self.assertIn(f'[data-tone="{tone}"]', css)
+        self.assertIn('[data-theme="dark"]', css)
         self.assertIn("notificationclick", worker)
         self.assertIn("ca-pub-7513394193260475", page)
         self.assertIn("G-36YL9QLC5K", page)
         self.assertIn("G-36YL9QLC5K", analytics)
+        self.assertIn("brand/logo-mark.svg", page)
+        self.assertIn("manifest.webmanifest", page)
         web_i18n = (root / "static/js/i18n.js").read_text(encoding="utf-8")
         desktop_i18n = (root / "desktop/src/i18n.js").read_text(encoding="utf-8")
         for code in ("pt-BR", "en", "es", "fr"):
@@ -606,13 +611,10 @@ class RegistryAndFrontendTests(unittest.TestCase):
         desktop_css = (root / "desktop/src/renderer/styles.css").read_text(encoding="utf-8")
         desktop_main = (root / "desktop/src/main.js").read_text(encoding="utf-8")
         self.assertNotIn("innerHTML", desktop_renderer)
-        self.assertIn("theme-select", page)
         for theme_name in ("midnight", "nord", "forest", "sand"):
-            self.assertIn(theme_name, css)
             self.assertIn(theme_name, desktop_css)
             self.assertIn(theme_name, desktop_main)
         for marker in ("risk-critical", "critical-badge", "localizeAssessment", "localizeSummary"):
-            self.assertIn(marker, script + css)
             self.assertIn(marker, desktop_renderer + desktop_css)
 
         desktop_html = (root / "desktop/src/renderer/index.html").read_text(encoding="utf-8")
@@ -620,11 +622,10 @@ class RegistryAndFrontendTests(unittest.TestCase):
         self.assertIn("tab-about", desktop_html)
         self.assertIn("Confidence ≠ stability", desktop_i18n)
         self.assertIn("renderAbout", desktop_renderer)
-        for obs_marker in ("drivers-observation-tip", "fresh-callout"):
-            self.assertIn(obs_marker, page + script)
+        self.assertIn("soakBlock", script)
         for desk_obs_marker in ("drivers-observation-tip", "soak-inline"):
             self.assertIn(desk_obs_marker, desktop_html + desktop_renderer)
-        self.assertIn("drivers.waitTipBody", web_i18n)
+        self.assertIn("reason.soaking", web_i18n)
         self.assertIn("drivers.waitTipBody", desktop_i18n)
         self.assertIn("notif.recFreshTip", desktop_i18n)
         self.assertIn("notif.recFreshTip", desktop_main_src)
@@ -636,7 +637,7 @@ class RegistryAndFrontendTests(unittest.TestCase):
             self.assertIn("i18n.js", legal_html)
             self.assertIn("legal.js", legal_html)
             self.assertIn("lang-select", legal_html)
-            self.assertIn("theme-select", legal_html)
+            self.assertIn("theme-init.js", legal_html)
             self.assertIn("data-i18n", legal_html)
             self.assertNotIn("fonts.googleapis.com", legal_html)
             self.assertNotIn("innerHTML", legal_html)
@@ -1071,7 +1072,7 @@ class SoakMaturityAndSeniorQATests(unittest.TestCase):
     def test_desktop_v140_parity_escalation_and_api_guard_markers(self):
         root = Path(__file__).parents[1]
         pkg = json.loads((root / "desktop/package.json").read_text(encoding="utf-8"))
-        self.assertEqual(pkg["version"], "2.0.0")
+        self.assertEqual(pkg["version"], "2.1.0")
         main_js = (root / "desktop/src/main.js").read_text(encoding="utf-8")
         preload_js = (root / "desktop/src/preload.js").read_text(encoding="utf-8")
         renderer_js = (root / "desktop/src/renderer/renderer.js").read_text(encoding="utf-8")
@@ -1100,7 +1101,7 @@ class SoakMaturityAndSeniorQATests(unittest.TestCase):
         self.assertIn("sidebar-versions", desktop_html)
         self.assertIn("tab-dashboard", desktop_html)
         self.assertIn("grid-auto-rows: 1fr", desktop_css)
-        for marker in ("SEEN_VERDICTS_KEY", "verdict-change-banner", "soak-meter", "notif.escalationTitle"):
+        for marker in ("SEEN_KEY", "escalationBlock", "soakBlock", "notif.escalation"):
             self.assertIn(marker, web_js)
         self.assertNotIn("publisher(s) ·", web_js)
 

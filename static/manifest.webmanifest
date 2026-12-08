@@ -1,0 +1,15 @@
+{
+  "name": "DriveRadar",
+  "short_name": "DriveRadar",
+  "description": "Saiba se é seguro atualizar seus drivers de vídeo e o Windows.",
+  "start_url": "/driveradar/",
+  "scope": "/driveradar/",
+  "display": "standalone",
+  "background_color": "#090b12",
+  "theme_color": "#6247f5",
+  "icons": [
+    { "src": "/driveradar/static/brand/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/driveradar/static/brand/icon-512.png", "sizes": "512x512", "type": "image/png" },
+    { "src": "/driveradar/static/brand/logo-mark.svg", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

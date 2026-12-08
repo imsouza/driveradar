@@ -5,8 +5,8 @@ self.addEventListener('push', (event) => {
   try { payload = event.data ? event.data.json() : {}; } catch (_) { payload = {}; }
   event.waitUntil(self.registration.showNotification(payload.title || 'DriveRadar', {
     body: payload.body || 'DriveRadar',
-    icon: '/driveradar/static/logo.png',
-    badge: '/driveradar/static/favicon-16.png',
+    icon: '/driveradar/static/brand/icon-192.png',
+    badge: '/driveradar/static/brand/favicon-32.png',
     tag: payload.tag || 'driveradar-alert',
     data: { url: payload.url || '/driveradar/' }
   }));

@@ -1,1442 +1,905 @@
-const LABELS = {
-  nvidia: 'NVIDIA GeForce',
-  amd: 'AMD Radeon',
-  intel: 'Intel Arc',
-  windows: 'Windows 11'
-};
+/* DriveRadar web client — v8
+ * Verdict-first UI. All risk logic lives on the server (`decision` objects);
+ * this file only fetches, renders (DOM API + textContent only) and notifies.
+ */
+(function () {
+  'use strict';
 
-const SHORT_LABELS = {
-  nvidia: 'NVIDIA',
-  amd: 'AMD',
-  intel: 'Intel',
-  windows: 'Windows'
-};
+  // ---------------------------------------------------------------------------
+  // Config
+  // ---------------------------------------------------------------------------
+  const API = '/driveradar/api';
+  const REFRESH_MS = 5 * 60 * 1000;
+  const FETCH_TIMEOUT_MS = 15000;
+  const ALERTS_COLLAPSED = 4;
+  const THEME_KEY = 'driveradar-theme';
+  const PREFS_KEY = 'driveradar-alert-preferences-v1';
+  const SEEN_KEY = 'driveradar-seen-v2';
 
-const $ = (selector) => document.querySelector(selector);
-const SEEN_ALERTS_KEY = 'driveradar-seen-alerts-v1';
-const SEEN_VERSIONS_KEY = 'driveradar-seen-versions-v1';
-const SEEN_VERDICTS_KEY = 'driveradar-seen-verdicts-v1';
-const ALERT_PREFS_KEY = 'driveradar-alert-preferences-v1';
-const ALERT_CATEGORIES = ['nvidia', 'amd', 'intel', 'windows', 'vulnerabilities'];
-
-const I18N = window.DriveRadarI18n || {
-  t: (k, _v, f) => f || k,
-  locale: () => 'pt-BR',
-  getLang: () => 'pt-BR',
-  setLang: (l) => l,
-  applyStatic: () => {}
-};
-const tr = (key, vars = null, fallback = '') => I18N.t(key, vars, fallback);
-
-const VALID_THEMES = ['system', 'dark', 'light', 'midnight', 'nord', 'forest', 'sand'];
-
-let latestData = null;
-let notificationRegistration = null;
-let activeAlertVendor = 'all';
-let activeHistoryVendor = 'all';
-let historySearchQuery = '';
-let activeSourceFilter = 'all';
-let sourceSearchQuery = '';
-let openDialogContext = null;
-
-function localizeBreakdownLabel(step) {
-  const code = step?.code;
-  if (!code) return step?.label || '';
-  if (code === 'independent_publishers') {
-    const count = Number(step.count || 1);
-    return tr(count === 1 ? 'breakdown.independent_publishers' : 'breakdown.independent_publishersPlural', { count }, step.label);
-  }
-  if (code === 'version_conflicts') {
-    const count = Number(step.count || 1);
-    return tr(count === 1 ? 'breakdown.version_conflicts' : 'breakdown.version_conflictsPlural', { count }, step.label);
-  }
-  return tr(`breakdown.${code}`, null, step.label);
-}
-
-function localizeChannel(channel) {
-  const raw = String(channel || '').trim();
-  if (!raw) return '';
-  const low = raw.toLowerCase();
-  if (low.includes('preview opcional')) return tr('channel.previewD', null, raw);
-  if (low.includes('segurança (b)') || low.includes('seguranca (b)')) return tr('channel.securityB', null, raw);
-  if (low.includes('emergencial') || low.includes('out-of-band')) return tr('channel.outOfBand', null, raw);
-  return raw;
-}
-
-function localizeRecConfidence(value) {
-  const raw = String(value || '').trim().toLowerCase();
-  if (raw === 'alta' || raw === 'high' || raw === 'élevée') return tr('conf.high', null, value);
-  if (raw === 'media' || raw === 'média' || raw === 'moderate' || raw === 'medium' || raw === 'moderada' || raw === 'modérée') return tr('conf.medium', null, value);
-  if (raw === 'baixa' || raw === 'low' || raw === 'baja' || raw === 'faible') return tr('conf.low', null, value);
-  return value || '';
-}
-
-function resolveRisk(obj) {
-  if (!obj || typeof obj !== 'object') {
-    return { level: 'moderate', score: 38, categories: [], critical_reasons: [], action: 'wait' };
-  }
-  const ra = obj.risk_assessment && typeof obj.risk_assessment === 'object' ? obj.risk_assessment : null;
-  const rawAction = obj.recommendation?.action || obj.recommendation_action || 'wait';
-  const rawLevel = String(ra?.level || obj.risk_level || '').toLowerCase();
-  let score = ra?.score !== undefined && ra?.score !== null
-    ? Number(ra.score)
-    : obj.risk_score !== undefined && obj.risk_score !== null
-      ? Number(obj.risk_score)
-      : (rawLevel === 'critical' || rawAction === 'do_not_install' ? 90 : rawLevel === 'high' ? 65 : (rawAction === 'install' || rawAction === 'observe') ? 15 : 38);
-  const categories = Array.isArray(ra?.categories) ? ra.categories : (Array.isArray(obj.risk_categories) ? obj.risk_categories : []);
-  const criticalReasons = Array.isArray(ra?.critical_reasons) ? ra.critical_reasons : (Array.isArray(obj.critical_reasons) ? obj.critical_reasons : []);
-  const isCritical = rawLevel === 'critical' || rawAction === 'do_not_install' || score >= 80;
-  const level = isCritical ? 'critical' : ['high', 'moderate', 'low'].includes(rawLevel) ? rawLevel : (score >= 55 ? 'high' : score >= 25 ? 'moderate' : 'low');
-  const action = isCritical ? 'do_not_install' : rawAction;
-  return {
-    level,
-    score: Number.isFinite(score) ? Math.max(0, Math.min(100, Math.round(score))) : (isCritical ? 90 : 38),
-    categories,
-    critical_reasons: criticalReasons,
-    action
+  const VENDORS = {
+    nvidia: { name: 'NVIDIA GeForce', short: 'NVIDIA', mark: 'NV' },
+    amd: { name: 'AMD Radeon', short: 'AMD', mark: 'AMD' },
+    intel: { name: 'Intel Arc', short: 'Intel', mark: 'Arc' },
+    windows: { name: 'Windows 11', short: 'Windows', mark: 'Win' }
   };
-}
-
-function localizeAssessment(assessment, lang) {
-  if (!assessment || typeof assessment !== 'object') return assessment;
-  const tblock = lang && lang !== 'pt-BR' ? assessment.translations?.[lang] : null;
-  const out = {
-    ...assessment,
-    recommendation: assessment.recommendation ? { ...assessment.recommendation } : undefined,
-    risk_assessment: assessment.risk_assessment ? { ...assessment.risk_assessment } : undefined
-  };
-  if (tblock && typeof tblock === 'object') {
-    if (tblock.headline) out.headline = tblock.headline;
-    if (tblock.summary) out.summary = tblock.summary;
-    if (out.recommendation) {
-      if (tblock.target_audience) out.recommendation.target_audience = tblock.target_audience;
-      if (tblock.reason) out.recommendation.reason = tblock.reason;
-    }
-    if (out.risk_assessment && Array.isArray(tblock.critical_reasons) && tblock.critical_reasons.length) {
-      out.risk_assessment.critical_reasons = tblock.critical_reasons;
-    }
-    ['highlights', 'positive_signals', 'risk_signals', 'watch_items'].forEach((group) => {
-      if (Array.isArray(out[group]) && Array.isArray(tblock[group])) {
-        out[group] = out[group].map((item, idx) => (tblock[group][idx] ? { ...item, text: tblock[group][idx] } : item));
-      }
-    });
-  }
-  return out;
-}
-
-function localizeSummary(summary, lang) {
-  if (!summary || typeof summary !== 'object') return summary;
-  const tblock = lang && lang !== 'pt-BR' ? summary.translations?.[lang] : null;
-  if (!tblock || typeof tblock !== 'object') return summary;
-  return {
-    ...summary,
-    headline: tblock.headline || summary.headline,
-    summary: tblock.summary || summary.summary,
-    recommendation_reason: tblock.recommendation_reason || summary.recommendation_reason,
-    critical_reasons: Array.isArray(tblock.critical_reasons) && tblock.critical_reasons.length ? tblock.critical_reasons : summary.critical_reasons,
-    highlights: Array.isArray(tblock.highlights) && tblock.highlights.length ? tblock.highlights : summary.highlights,
-    fixed_issues: Array.isArray(tblock.fixed_issues) && tblock.fixed_issues.length ? tblock.fixed_issues : summary.fixed_issues,
-    known_issues: Array.isArray(tblock.known_issues) && tblock.known_issues.length ? tblock.known_issues : summary.known_issues,
-    watch_items: Array.isArray(tblock.watch_items) && tblock.watch_items.length ? tblock.watch_items : summary.watch_items
-  };
-}
-
-function node(tag, className, text) {
-  const element = document.createElement(tag);
-  if (className) element.className = className;
-  if (text !== undefined && text !== null) element.textContent = String(text);
-  return element;
-}
-
-function safeUrl(value) {
-  try {
-    const url = new URL(value, window.location.origin);
-    if (url.username || url.password) return '#';
-    return ['http:', 'https:'].includes(url.protocol) ? url.href : '#';
-  } catch (_) {
-    return '#';
-  }
-}
-
-function externalLink(label, url, className = '', title = '') {
-  const link = node('a', className, label);
-  link.href = safeUrl(url);
-  link.target = '_blank';
-  link.rel = 'noopener noreferrer';
-  if (title) link.title = title;
-  return link;
-}
-
-function parseDateValue(value) {
-  if (!value) return null;
-  const date = /^\d{4}-\d{2}-\d{2}$/.test(String(value))
-    ? new Date(`${value}T12:00:00Z`)
-    : new Date(Number(value) < 10_000_000_000 ? Number(value) * 1000 : value);
-  return Number.isNaN(date.getTime()) ? null : date;
-}
-
-function formatDate(value, includeTime = false) {
-  const date = parseDateValue(value);
-  if (!date) return tr('date.unknown', null, 'Data não informada');
-  return new Intl.DateTimeFormat(I18N.locale(), includeTime
-    ? { dateStyle: 'medium', timeStyle: 'short' }
-    : { dateStyle: 'medium', timeZone: 'UTC' }).format(date);
-}
-
-function relativeDaysLabel(value) {
-  const date = parseDateValue(value);
-  if (!date) return '';
-  const diffDays = Math.round((Date.now() - date.getTime()) / 86_400_000);
-  if (diffDays <= 0) return tr('date.today', null, 'hoje');
-  if (diffDays === 1) return tr('date.yesterday', null, 'há 1 dia');
-  return tr('date.daysAgo', { days: diffDays }, `há ${diffDays} dias`);
-}
-
-function releaseAgeDays(value) {
-  const date = parseDateValue(value);
-  if (!date) return null;
-  return Math.floor((Date.now() - date.getTime()) / 86_400_000);
-}
-
-function daysBetween(dateStrA, dateStrB) {
-  const a = parseDateValue(dateStrA);
-  const b = parseDateValue(dateStrB);
-  if (!a || !b) return null;
-  return Math.round(Math.abs(a.getTime() - b.getTime()) / 86_400_000);
-}
-
-function confidenceTone(score) {
-  if (score >= 88) return 'confirmed';
-  if (score >= 72) return 'high';
-  if (score >= 50) return 'medium';
-  return 'low';
-}
-
-function confidenceLabel(score, backendLabel) {
-  if (score >= 88) return tr('conf.confirmed', null, backendLabel || 'confirmada');
-  if (score >= 72) return tr('conf.high', null, backendLabel || 'alta');
-  if (score >= 50) return tr('conf.medium', null, backendLabel || 'moderada');
-  return tr('conf.low', null, backendLabel || 'baixa');
-}
-
-function renderCrossover(data) {
-  const verification = data.verification || {};
-  const score = Number(verification.score || 0);
-  const publishers = Number(verification.independent_publishers || 0);
-  const conflicts = verification.conflicts || [];
-  const sources = [...new Map((verification.agreements || []).map((item) => [item.publisher || item.source_name, item])).values()];
-  const block = node('section', `crossover-block ${confidenceTone(score)}`);
-  block.append(node('small', '', tr('crossover.title', null, 'RESULTADO DO CROSSOVER')));
-  block.append(node('strong', '', tr(
-    publishers === 1 ? 'crossover.score' : 'crossover.scorePlural',
-    { score, count: publishers },
-    `${score}% · ${publishers}`
-  )));
-  let summary = verification.primary_confirmed
-    ? tr('crossover.primaryYes', null, 'Versão e data confirmadas em fonte primária.')
-    : tr('crossover.primaryNo', null, 'Ainda sem confirmação em fonte primária.');
-  summary += ' ';
-  summary += conflicts.length
-    ? tr(conflicts.length === 1 ? 'crossover.conflictYes' : 'crossover.conflictYesPlural', { count: conflicts.length }, '')
-    : tr('crossover.conflictNo', null, 'Nenhum conflito encontrado.');
-  if (verification.date_delta_days > 1) {
-    summary += ' ' + tr('crossover.dateDelta', { days: verification.date_delta_days }, '');
-  }
-  block.append(node('p', '', summary));
-
-  const breakdown = verification.breakdown || [];
-  if (breakdown.length) {
-    const details = node('details', 'score-breakdown');
-    details.append(node('summary', '', tr('crossover.breakdownToggle', null, 'Ver composição do score')));
-    const list = node('ul', 'breakdown-list');
-    breakdown.forEach((step) => {
-      const li = node('li');
-      li.append(node('span', '', localizeBreakdownLabel(step)));
-      const sign = step.delta > 0 ? `+${step.delta}` : String(step.delta);
-      li.append(node('span', `breakdown-delta ${step.kind || 'neutral'}`, `${sign} pts`));
-      list.append(li);
-    });
-    details.append(list);
-    block.append(details);
-  }
-
-  if (conflicts.length) {
-    const callout = node('div', 'conflict-callout');
-    callout.append(node('strong', '', tr('crossover.conflictHeading', null, 'Divergência / versão mais recente reportada')));
-    const ul = node('ul');
-    conflicts.forEach((c) => {
-      const li = node('li');
-      const pub = c.publisher || c.source_name || 'External';
-      const prefix = c.conflict_type === 'newer_reported'
-        ? tr('crossover.newerReported', { pub, ver: c.version }, `${pub}: ${c.version} `)
-        : tr('crossover.diffReported', { pub, ver: c.version }, `${pub}: ${c.version} `);
-      li.append(document.createTextNode(prefix));
-      li.append(externalLink(c.title || c.url || tr('card.source', null, 'Fonte'), c.url));
-      ul.append(li);
-    });
-    callout.append(ul);
-    block.append(callout);
-  }
-
-  const sourceList = node('div', 'crossover-sources');
-  sourceList.append(node('small', '', tr('crossover.sources', { count: sources.length }, 'FONTES CRUZADAS')));
-  const chips = node('div', 'chips');
-  sources.forEach((item) => {
-    const label = item.publisher || item.source_name;
-    chips.append(externalLink(label, item.url, `chip ${item.tier || ''}`, item.title || label));
-  });
-  if (!chips.children.length) chips.append(node('span', 'chip muted', tr('crossover.noSources', null, 'Nenhuma fonte concordante')));
-  sourceList.append(chips);
-  block.append(sourceList);
-  return block;
-}
-
-function renderStructuredFallbackSignals(structured) {
-  const highlights = (structured?.highlights || []).map((t) => ({ text: t, citations: [] }));
-  const positives = (structured?.fixed_issues || []).map((t) => ({ text: t, citations: [] }));
-  const risks = (structured?.known_issues || []).map((t) => ({ text: t, citations: [] }));
-  if (!highlights.length && !positives.length && !risks.length) return null;
-
-  const details = node('details', 'analysis-details');
-  details.open = false;
-  details.append(node('summary', '', tr('review.officialToggle', null, 'Destaques, correções e problemas das notas oficiais')));
-  const signals = node('div', 'signal-grid');
-  [
-    [tr('review.highlights', null, 'DESTAQUES'), highlights, 'highlights-box'],
-    [tr('review.positives', null, 'CORREÇÕES'), positives, 'positives-box'],
-    [tr('review.risks', null, 'PROBLEMAS'), risks, 'risks-box']
-  ].forEach(([label, values, cls]) => {
-    if (!values.length) return;
-    const group = node('div', cls);
-    group.append(node('small', '', label));
-    const list = node('ul');
-    values.slice(0, 4).forEach((v) => list.append(node('li', '', v.text)));
-    group.append(list);
-    signals.append(group);
-  });
-  details.append(signals);
-  return details;
-}
-
-function localizeActionLabel(action) {
-  const map = {
-    install: tr('action.install', null, 'Instalar'),
-    observe: tr('action.observe', null, 'Em Observação'),
-    wait: tr('action.wait', null, 'Aguardar'),
-    do_not_install: tr('action.do_not_install', null, 'Crítico — Não instalar')
-  };
-  return map[action] || tr('action.wait', null, 'Aguardar');
-}
-
-function renderTechnicalReview(rawAssessment, advisorStatus = 'pending', structuredNotes = null, driverMaturity = null) {
-  const assessment = localizeAssessment(rawAssessment, I18N.getLang());
-  const ready = assessment?.status === 'ready';
-  const processing = advisorStatus === 'pending';
-  const risks = assessment?.risk_signals || [];
-  const positives = assessment?.positive_signals || [];
-  const maturity = assessment?.maturity || driverMaturity || {};
-  const recommendation = assessment?.recommendation || (ready && risks.length ? {
-    action: 'wait',
-    reason: tr('review.waitDefault'),
-    citations: risks.flatMap((item) => item.citations || []).slice(0, 3)
-  } : ready && positives.length ? {
-    action: maturity.in_quarantine ? 'observe' : 'install',
-    reason: '',
-    citations: positives.flatMap((item) => item.citations || []).slice(0, 3)
-  } : {
-    action: maturity.in_quarantine ? 'observe' : 'wait',
-    reason: processing ? tr('review.waitDefault') : tr('review.waitUnavailable')
-  });
-
-  const riskInfo = resolveRisk({ ...assessment, recommendation });
-  const action = ready ? riskInfo.action : recommendation.action || 'wait';
-  const isCritical = ready && (riskInfo.level === 'critical' || action === 'do_not_install');
-  const block = node('section', `technical-note ${ready ? 'ready' : 'pending'}`);
-  const verdictClass = isCritical ? 'verdict critical do_not_install' : `verdict ${action}${riskInfo.level === 'high' ? ' high' : ''}`;
-  const verdict = node('div', verdictClass);
-  const verdictTop = node('div', 'verdict-top');
-  verdictTop.append(node('small', '', tr('review.verdict', null, 'RECOMENDAÇÃO')));
-  const badges = node('div', 'verdict-badges');
-  if (isCritical) {
-    badges.append(node('span', 'critical-badge', tr('action.criticalBadge', null, 'CRÍTICO')));
-  } else if (action === 'observe' && maturity.soak_day) {
-    badges.append(node('span', 'pill blue', tr('action.observeDay', { day: maturity.soak_day, total: maturity.window_days || 4 })));
-  }
-  if (ready && assessment?.risk_assessment?.level) {
-    const levelLabel = tr(`risk.${riskInfo.level}`, null, riskInfo.level);
-    badges.append(node('span', `risk-pill risk-${riskInfo.level}`, tr('risk.scoreLabel', { level: levelLabel, score: riskInfo.score })));
-  }
-  if (recommendation.confidence) {
-    badges.append(node('span', 'pill muted', tr('review.confidence', { val: localizeRecConfidence(recommendation.confidence) })));
-  }
-  verdictTop.append(badges);
-  verdict.append(verdictTop);
-  verdict.append(node('strong', '', localizeActionLabel(action)));
-  verdict.append(node('p', '', recommendation.reason));
-  if (isCritical && riskInfo.critical_reasons.length) {
-    const crList = node('ul', 'critical-reasons-list');
-    riskInfo.critical_reasons.forEach((reason) => crList.append(node('li', '', reason)));
-    verdict.append(crList);
-  }
-  if (recommendation.target_audience) {
-    verdict.append(node('p', 'target-audience', tr('review.target', { val: recommendation.target_audience })));
-  }
-  const verdictSources = node('div', 'signal-references');
-  (recommendation.citations || []).forEach((citation) => {
-    verdictSources.append(externalLink(citation.publisher || 'Fonte', citation.url, '', citation.title || ''));
-  });
-  if (verdictSources.children.length) verdict.append(verdictSources);
-  block.append(verdict);
-
-  const heading = node('div', 'technical-note-heading');
-  const title = node('div');
-  title.append(node('small', '', tr('review.sourcesSay', null, 'O QUE AS FONTES DIZEM')));
-  title.append(node('strong', '', ready ? assessment.headline : processing ? tr('review.processing') : tr('review.unavailable')));
-  heading.append(title);
-  block.append(heading);
-  block.append(node('p', '', ready
-    ? assessment.summary
-    : processing
-      ? tr('review.processingCopy')
-      : tr('review.unavailableCopy')));
-
-  if (!ready) {
-    const fallback = renderStructuredFallbackSignals(structuredNotes);
-    if (fallback) block.append(fallback);
-    return block;
-  }
-
-  const details = node('details', 'analysis-details');
-  details.open = false;
-  details.append(node('summary', '', tr('review.detailsToggle', null, 'Ver destaques, prós, riscos e citações')));
-  const signals = node('div', 'signal-grid');
-  const groups = [
-    [tr('review.highlights', null, 'DESTAQUES'), assessment.highlights || [], 'highlights-box'],
-    [tr('review.positives', null, 'PONTOS FAVORÁVEIS'), assessment.positive_signals || [], 'positives-box'],
-    [tr('review.risks', null, 'LIMITAÇÕES E RISCOS'), assessment.risk_signals || [], 'risks-box'],
-    [tr('review.watch', null, 'ACOMPANHAR'), assessment.watch_items || [], 'watch-box']
-  ];
-  groups.forEach(([label, values, cls]) => {
-    const group = node('div', cls);
-    group.append(node('small', '', label));
-    const list = node('ul');
-    values.forEach((value) => {
-      if (!value?.text) return;
-      const item = node('li', 'grounded-signal');
-      item.append(node('span', '', value.text));
-      const references = node('span', 'signal-references');
-      (value.citations || []).forEach((citation) => {
-        references.append(externalLink(citation.publisher || 'Fonte', citation.url, '', citation.title || ''));
-      });
-      if (references.children.length) item.append(references);
-      list.append(item);
-    });
-    if (!list.children.length) list.append(node('li', 'muted', tr('review.noExtra')));
-    group.append(list);
-    signals.append(group);
-  });
-  details.append(signals);
-
-  const citations = node('div', 'advisor-sources');
-  citations.append(node('small', '', tr('review.sources', null, 'FONTES DA ANÁLISE')));
-  const chips = node('div', 'chips');
-  (assessment.citations || []).forEach((citation) => {
-    chips.append(externalLink(citation.publisher, citation.url, `chip ${citation.tier || ''}`, citation.title || ''));
-  });
-  if (!chips.children.length) chips.append(node('span', 'chip muted', tr('review.noCitation')));
-  citations.append(chips);
-  details.append(citations);
-  block.append(details);
-  return block;
-}
-
-function findHistoryItem(vendor, version) {
-  const list = latestData?.history?.[vendor] || [];
-  return list.find((item) => item.version === version) || null;
-}
-
-function renderDriver(vendor, data, assessment, advisorStatus) {
-  const verification = data.verification || {};
-  const score = Number(verification.score || 0);
-  const tone = confidenceTone(score);
-  const riskInfo = resolveRisk(localizeAssessment(assessment, I18N.getLang()));
-  const card = node('article', `driver-card ${vendor}${assessment?.status === 'ready' && riskInfo.level === 'critical' ? ' risk-critical' : ''}`);
-
-  const heading = node('div', 'card-heading');
-  const identity = node('div', 'driver-identity');
-  identity.append(node('span', 'vendor-mark', vendor.slice(0, 2).toUpperCase()));
-  const identityText = node('div');
-  const sourceLabels = {
-    stale: tr('card.stale'),
-    verified: tr('card.verified'),
-    unconfirmed: tr('card.unconfirmed'),
-    unavailable: tr('card.sourceDown')
-  };
-  identityText.append(node('h3', '', LABELS[vendor]), node('small', '', sourceLabels[data.source_status] || ''));
-  identity.append(identityText);
-  heading.append(identity);
-  heading.append(node('span', `confidence ${tone}`, `${score}% ${confidenceLabel(score, verification.label)}`));
-  card.append(heading);
-
-  const version = node('div', 'version-block');
-  version.append(node('small', '', tr('card.confirmedVersion')), node('strong', '', data.version || tr('card.unavailable')));
-  const meta = node('div', 'version-meta');
-  const rel = relativeDaysLabel(data.release_date);
-  const parts = [`${formatDate(data.release_date)}${rel ? ` (${rel})` : ''}`];
-  if (data.channel) parts.push(localizeChannel(data.channel));
-  if (data.os_build) parts.push(`Build ${data.os_build}`);
-  if (data.file_size) parts.push(data.file_size);
-  meta.append(node('span', '', parts.join(' · ')));
-  version.append(meta);
-  card.append(version);
-
-  const meter = node('div', 'confidence-meter');
-  const fill = node('span', tone);
-  fill.style.width = `${Math.max(2, score)}%`;
-  meter.append(fill);
-  card.append(meter);
-
-  const maturity = assessment?.maturity || data.maturity || {};
-  const isCritCard = assessment?.status === 'ready' && (riskInfo.level === 'critical' || riskInfo.action === 'do_not_install');
-  if (data.verdict_change && data.verdict_change.from_action && data.verdict_change.to_action) {
-    const vc = data.verdict_change;
-    const bannerKey = vc.escalated ? 'card.verdictEscalated' : 'card.verdictChanged';
-    const banner = node(
-      'div',
-      `verdict-change-banner${vc.escalated ? ' escalated' : ''}`,
-      tr(bannerKey, {
-        from: localizeActionLabel(vc.from_action),
-        to: localizeActionLabel(vc.to_action)
-      })
-    );
-    card.append(banner);
-  }
-  if (maturity.in_quarantine && !maturity.security_bypass && !isCritCard && riskInfo.level !== 'high') {
-    const callout = node('div', 'fresh-callout');
-    const pct = Number(maturity.progress_pct || 25);
-    const remHours = Math.max(1, Math.round(Number(maturity.remaining_hours || 48)));
-    callout.append(
-      node('strong', '', tr('card.soakTitle', { day: maturity.soak_day || 1, total: maturity.window_days || 4, pct })),
-      node('span', '', tr('card.freshRelease', { hours: remHours }))
-    );
-    const bar = node('div', 'soak-meter');
-    const barFill = node('span');
-    barFill.style.width = `${pct}%`;
-    bar.append(barFill);
-    callout.append(bar);
-    card.append(callout);
-  }
-
-  card.append(renderCrossover(data));
-  card.append(renderTechnicalReview(assessment, advisorStatus, data.structured_notes, data.maturity));
-
-  const facts = node('dl', 'facts');
-  const factRows = [
-    [tr('card.primarySource'), verification.primary_confirmed ? tr('card.confirmedBy', { name: data.source_name || 'Vendor' }) : tr('card.notConfirmed')],
-    [tr('card.publishers'), verification.independent_publishers || 0],
-    [tr('card.conflicts'), (verification.conflicts || []).length],
-    [tr('card.dataState'), sourceLabels[data.source_status] || '']
-  ];
-  factRows.forEach(([term, value]) => {
-    facts.append(node('dt', '', term), node('dd', '', value));
-  });
-  card.append(facts);
-
-  if (window.DriveRadarVotes && data.version) {
-    const voteBar = window.DriveRadarVotes.renderDriverVoteBar(vendor, data.version, data.community);
-    if (voteBar) card.append(voteBar);
-  }
-
-  const actions = node('div', 'card-actions');
-  const links = node('div', 'card-action-links');
-  const webDownloadUrl = (vendor === 'amd' && String(data.official_url || '').includes('drivers.amd.com/'))
-    ? (data.source_url || 'https://www.amd.com/en/support/download/drivers.html')
-    : data.official_url;
-  links.append(externalLink(vendor === 'windows' ? tr('card.officialUpdate') : tr('card.officialDownload'), webDownloadUrl, 'primary-link'));
-  if (data.release_notes_url) {
-    links.append(externalLink(tr('card.officialNotes'), data.release_notes_url, 'secondary-link'));
-  }
-  if (data.source_url && data.source_url !== data.official_url && data.source_url !== data.release_notes_url) {
-    links.append(externalLink(tr('card.source'), data.source_url, 'secondary-link'));
-  }
-  actions.append(links);
-  if (data.version) {
-    const detailBtn = node('button', 'detail-button', tr('card.fullDetails'));
-    detailBtn.type = 'button';
-    detailBtn.addEventListener('click', () => {
-      const histItem = findHistoryItem(vendor, data.version) || {
-        version: data.version,
-        date: data.release_date,
-        channel: data.channel,
-        os_build: data.os_build,
-        file_size: data.file_size,
-        sha256: data.sha256,
-        source_name: data.source_name,
-        source_url: data.source_url,
-        official_url: data.official_url,
-        release_notes_url: data.release_notes_url,
-        verified_at: latestData?.last_updated,
-        primary_verified: verification.primary_confirmed,
-        verification
-      };
-      openHistoryDetails(vendor, histItem, 0);
-    });
-    actions.append(detailBtn);
-  }
-  card.append(actions);
-  return card;
-}
-
-function renderDrivers(drivers, advisor) {
-  const grid = $('#driver-grid');
-  grid.replaceChildren();
-  Object.keys(LABELS).forEach((vendor) => grid.append(renderDriver(vendor, drivers[vendor] || {}, advisor?.assessments?.[vendor], advisor?.status)));
-}
-
-function renderAlertFilters(alerts) {
-  const container = $('#alert-filters');
-  container.replaceChildren();
-  const options = [['all', tr('filter.all')], ...Object.keys(SHORT_LABELS).map((v) => [v, SHORT_LABELS[v]])];
-  options.forEach(([key, label]) => {
-    const count = key === 'all'
-      ? alerts.length
-      : alerts.filter((a) => (a.vendors || []).includes(key)).length;
-    const btn = node('button', `filter-pill ${activeAlertVendor === key ? 'active' : ''}`, `${label} (${count})`);
-    btn.type = 'button';
-    btn.addEventListener('click', () => {
-      activeAlertVendor = key;
-      renderAlerts(alerts);
-    });
-    container.append(btn);
-  });
-}
-
-function renderAlerts(alerts) {
-  renderAlertFilters(alerts || []);
-  const container = $('#alert-list');
-  container.replaceChildren();
-  const filtered = activeAlertVendor === 'all'
-    ? (alerts || [])
-    : (alerts || []).filter((a) => (a.vendors || []).includes(activeAlertVendor));
-
-  if (!filtered.length) {
-    const empty = node('div', 'notice neutral');
-    empty.append(
-      node('strong', '', activeAlertVendor === 'all' ? tr('alerts.emptyAll') : tr('alerts.emptyVendor', { vendor: SHORT_LABELS[activeAlertVendor] })),
-      node('p', '', tr('alerts.emptyDesc'))
-    );
-    container.append(empty);
-    return;
-  }
-
-  const severityLabel = {
-    critical: tr('sev.critical'),
-    high: tr('sev.high'),
-    medium: tr('sev.medium'),
-    info: tr('sev.info')
-  };
-  const severityTone = { critical: 'red', high: 'amber', medium: 'amber', info: 'muted' };
-  filtered.slice(0, 10).forEach((alert) => {
-    const sev = alert.severity || 'info';
-    const item = node('article', `alert-item severity-${sev}`);
-    item.append(node('span', 'alert-icon', sev === 'critical' ? '!!' : '!'));
-    const body = node('div', 'alert-body');
-    const tags = node('div', 'alert-tags');
-    tags.append(node('span', `pill ${severityTone[sev] || 'muted'}`, severityLabel[sev] || 'Info'));
-    (alert.vendors || []).forEach((v) => {
-      if (SHORT_LABELS[v]) tags.append(node('span', 'pill muted', SHORT_LABELS[v]));
-    });
-    body.append(tags);
-    body.append(externalLink(alert.title || 'Alert', alert.link));
-    if (alert.summary) body.append(node('p', 'alert-summary', alert.summary));
-    const rel = relativeDaysLabel(alert.published_at);
-    body.append(node('small', '', `${alert.source || 'External'} · ${formatDate(alert.published_at)}${rel ? ` (${rel})` : ''}`));
-    if (window.DriveRadarVotes && alert.id) {
-      const alertVotes = window.DriveRadarVotes.renderAlertVoteBar(alert);
-      if (alertVotes) body.append(alertVotes);
-    }
-    item.append(body);
-    container.append(item);
-  });
-}
-
-function renderHistorySummarySections(rawSummary, fallbackVerification) {
-  const summary = localizeSummary(rawSummary, I18N.getLang());
-  const fragment = document.createDocumentFragment();
-  if (summary) {
-    const recSec = node('div', 'dialog-section');
-    const riskInfo = resolveRisk(summary);
-    const action = riskInfo.action || 'wait';
-    const isCritical = riskInfo.level === 'critical' || action === 'do_not_install';
-    const verdict = node('div', isCritical ? 'verdict critical do_not_install' : `verdict ${action}${riskInfo.level === 'high' ? ' high' : ''}`);
-    const verdictTop = node('div', 'verdict-top');
-    verdictTop.append(node('small', '', tr('dialog.recTitle')));
-    const badges = node('div', 'verdict-badges');
-    if (isCritical) badges.append(node('span', 'critical-badge', tr('action.criticalBadge', null, 'CRÍTICO')));
-    if (summary.risk_level) {
-      const levelLabel = tr(`risk.${riskInfo.level}`, null, riskInfo.level);
-      badges.append(node('span', `risk-pill risk-${riskInfo.level}`, tr('risk.scoreLabel', { level: levelLabel, score: riskInfo.score })));
-    }
-    verdictTop.append(badges);
-    verdict.append(verdictTop);
-    verdict.append(node('strong', '', localizeActionLabel(action)));
-    verdict.append(node('p', '', summary.recommendation_reason || ''));
-    if (isCritical && riskInfo.critical_reasons.length) {
-      const crList = node('ul', 'critical-reasons-list');
-      riskInfo.critical_reasons.forEach((reason) => crList.append(node('li', '', reason)));
-      verdict.append(crList);
-    }
-    recSec.append(verdict);
-    if (summary.headline) recSec.append(node('h3', '', summary.headline));
-    if (summary.summary) recSec.append(node('p', 'dialog-summary-text', summary.summary));
-
-    const boxes = [
-      [tr('dialog.highlights'), summary.highlights || [], 'highlights'],
-      [tr('dialog.fixed'), summary.fixed_issues || [], 'fixed'],
-      [tr('dialog.known'), summary.known_issues || [], 'known'],
-      [tr('dialog.watch'), summary.watch_items || [], 'watch']
-    ].filter(([, items]) => items.length > 0);
-
-    if (boxes.length) {
-      const grid = node('div', 'dialog-notes-grid');
-      boxes.forEach(([label, items, cls]) => {
-        const box = node('div', `dialog-notes-box ${cls}`);
-        box.append(node('small', '', label));
-        const ul = node('ul');
-        items.forEach((txt) => ul.append(node('li', '', txt)));
-        box.append(ul);
-        grid.append(box);
-      });
-      recSec.append(grid);
-    }
-    fragment.append(recSec);
-  }
-
-  if (fallbackVerification) {
-    const crossSec = node('div', 'dialog-section');
-    crossSec.append(node('h3', '', tr('dialog.crossover')));
-    const vScore = Number(fallbackVerification.score || 0);
-    const meter = node('div', 'confidence-meter');
-    const fill = node('span', confidenceTone(vScore));
-    fill.style.width = `${Math.max(2, vScore)}%`;
-    meter.append(fill);
-    crossSec.append(meter);
-    crossSec.append(node('p', 'dialog-summary-text',
-      tr('dialog.crossoverStats', {
-        score: vScore,
-        conf: confidenceLabel(vScore, fallbackVerification.label),
-        pubs: fallbackVerification.independent_publishers || 1,
-        conflicts: fallbackVerification.conflict_count || 0
-      })
-    ));
-    if ((fallbackVerification.breakdown || []).length) {
-      const list = node('ul', 'breakdown-list');
-      fallbackVerification.breakdown.forEach((step) => {
-        const li = node('li');
-        li.append(node('span', '', localizeBreakdownLabel(step)));
-        const sign = step.delta > 0 ? `+${step.delta}` : String(step.delta);
-        li.append(node('span', `breakdown-delta ${step.kind || 'neutral'}`, `${sign} pts`));
-        list.append(li);
-      });
-      crossSec.append(list);
-    }
-    if ((fallbackVerification.agreements || []).length) {
-      const chips = node('div', 'chips');
-      chips.style.marginTop = '.65rem';
-      fallbackVerification.agreements.forEach((ag) => {
-        const label = ag.publisher || ag.source_name || 'Source';
-        chips.append(externalLink(label, ag.url, `chip ${ag.tier || ''}`, ag.title || label));
-      });
-      crossSec.append(chips);
-    }
-    fragment.append(crossSec);
-  }
-  return fragment;
-}
-
-function populateHistoryDialog(vendor, item, index, isLoading = false) {
-  const body = $('#history-dialog-body');
-  const currentVersion = latestData?.drivers?.[vendor]?.version;
-  const isCurrent = item.version && item.version === currentVersion;
-  $('#history-dialog-eyebrow').textContent = `${LABELS[vendor]} · ${tr('dialog.eyebrow')}`;
-  $('#history-dialog-title').textContent = `${LABELS[vendor]} ${item.version || ''}`.trim();
-  body.replaceChildren();
-
-  const strip = node('div', 'dialog-strip');
-  strip.append(node('span', isCurrent ? 'pill teal' : 'pill muted', isCurrent ? tr('history.current') : `#${index + 1}`));
-  if (item.channel) strip.append(node('span', 'pill', localizeChannel(item.channel)));
-  if (item.os_build) strip.append(node('span', 'pill muted', `Build ${item.os_build}`));
-  if (item.verification?.score !== undefined && item.verification?.score !== null) {
-    strip.append(node('span', 'pill teal', `Crossover ${item.verification.score}%`));
-  }
-  const rsRisk = item.release_summary ? resolveRisk(item.release_summary) : null;
-  if (rsRisk && (rsRisk.level === 'critical' || rsRisk.action === 'do_not_install')) {
-    strip.append(node('span', 'pill critical', tr('action.criticalBadge', null, 'CRÍTICO')));
-  }
-  body.append(strip);
-
-  if (isLoading) {
-    body.append(node('div', 'dialog-loading', tr('dialog.loading')));
-  }
-
-  const verSnapshot = item.verification || (isCurrent ? latestData?.drivers?.[vendor]?.verification : null);
-  body.append(renderHistorySummarySections(item.release_summary, verSnapshot));
-
-  const statProof = item.release_summary?.statistical_crossover
-    || (isCurrent ? (latestData?.drivers?.[vendor]?.statistical_crossover || latestData?.advisor?.assessments?.[vendor]?.statistical_crossover) : null);
-  if (statProof && statProof.dempster_shafer) {
-    const statSec = node('div', 'dialog-section');
-    statSec.append(node('h3', '', tr('stat.title')));
-    const ds = statProof.dempster_shafer || {};
-    const sprt = statProof.wald_sprt || {};
-    const weib = statProof.weibull_exposure || {};
-    const bern = statProof.empirical_bernstein_95 || {};
-    const statDl = node('dl', 'history-details');
-    const statRows = [
-      [tr('stat.neff'), tr('stat.neffVal', { neff: Number(statProof.effective_sample_size_n_eff || 0).toFixed(2), clusters: statProof.independent_clusters || 0 })],
-      [tr('stat.ds'), tr('stat.dsVal', {
-        defect: Math.round(Number(ds.bel_defect || 0) * 100),
-        safe: Math.round(Number(ds.bel_safe || 0) * 100),
-        unc: Math.round(Number(ds.uncertainty || 0) * 100),
-        conf: Math.round(Number(ds.conflict_k || 0) * 100)
-      })],
-      [tr('stat.sprt'), `LLR ${Number(sprt.llr || 0) >= 0 ? '+' : ''}${Number(sprt.llr || 0).toFixed(2)} [${Number(sprt.lower_bound_b || -2.94).toFixed(2)}, +${Number(sprt.upper_bound_a || 2.94).toFixed(2)}] · ${sprt.decision || 'continue_observing'}`],
-      [tr('stat.weibull'), `${Math.round(Number(weib.effective_exposure || 0) * 100)}% (k=${weib.shape_k || 1.6}, η=${weib.scale_eta_hours || 84}h)`],
-      [tr('stat.ledger'), tr('stat.ledgerVal', { admitted: statProof.admitted_claims || 0, quarantined: statProof.quarantined_cross_domain || 0 })]
-    ];
-    if (bern.mean !== null && bern.mean !== undefined) {
-      statRows.splice(4, 0, ['Empirical Bernstein (95%)', `${Number(bern.mean).toFixed(2)} [${Number(bern.lower || 0).toFixed(2)}, ${Number(bern.upper || 1).toFixed(2)}] (n=${bern.sample_size || 0})`]);
-    }
-    statRows.forEach(([k, v]) => statDl.append(node('dt', '', k), node('dd', '', v)));
-    statSec.append(statDl);
-    body.append(statSec);
-  }
-
-  const vHistory = item.verdict_history || (isCurrent ? latestData?.drivers?.[vendor]?.verdict_history : null) || [];
-  if (vHistory.length > 1) {
-    const vhSec = node('div', 'dialog-section');
-    vhSec.append(node('h3', '', tr('dialog.verdictHistory')));
-    const vhList = node('ul', 'verdict-timeline');
-    vHistory.forEach((step) => {
-      const li = node('li');
-      const actLabel = localizeActionLabel(step.action);
-      const rLabel = step.risk_level ? tr(`risk.${step.risk_level}`, null, step.risk_level) : '';
-      li.append(
-        node('span', '', `${actLabel}${rLabel ? ` (${rLabel})` : ''}`),
-        node('span', 'muted', formatDate(step.at, true))
-      );
-      vhList.append(li);
-    });
-    vhSec.append(vhList);
-    body.append(vhSec);
-  }
-
-  const metaSec = node('div', 'dialog-section');
-  metaSec.append(node('h3', '', tr('dialog.metadata')));
-  const facts = node('dl', 'history-details');
-  const rows = [
-    [tr('dialog.version'), item.version || '—'],
-    [tr('dialog.releaseDate'), formatDate(item.date)],
-    [tr('dialog.channel'), localizeChannel(item.channel) || '—'],
-    [tr('dialog.firstSeen'), formatDate(item.first_seen_at || item.verified_at, true)],
-    [tr('dialog.lastVerified'), formatDate(item.verified_at, true)],
-    [tr('dialog.sourceReg'), item.source_name || 'Vendor'],
-    [tr('dialog.primaryConf'), item.primary_verified ? tr('conf.confirmed') : tr('card.notConfirmed')]
-  ];
-  if (item.os_build) rows.splice(3, 0, [tr('dialog.build'), item.os_build]);
-  if (item.file_size) rows.splice(3, 0, [tr('dialog.size'), item.file_size]);
-  rows.forEach(([term, value]) => facts.append(node('dt', '', term), node('dd', '', value)));
-
-  if (item.sha256) {
-    facts.append(node('dt', '', 'SHA-256'));
-    const dd = node('dd');
-    dd.append(document.createTextNode(`${item.sha256.slice(0, 18)}…`));
-    const copyBtn = node('button', 'copy-hash-btn', tr('dialog.copy'));
-    copyBtn.type = 'button';
-    copyBtn.addEventListener('click', async () => {
-      try {
-        await navigator.clipboard.writeText(item.sha256);
-        copyBtn.textContent = tr('dialog.copied');
-        setTimeout(() => { copyBtn.textContent = tr('dialog.copy'); }, 1500);
-      } catch (_) {}
-    });
-    dd.append(copyBtn);
-    facts.append(dd);
-  }
-  metaSec.append(facts);
-  body.append(metaSec);
-
-  const actions = node('div', 'dialog-actions');
-  if (item.release_notes_url) actions.append(externalLink(tr('dialog.openNotes'), item.release_notes_url, 'primary-link'));
-  if (item.official_url && item.official_url !== item.release_notes_url) {
-    actions.append(externalLink(tr('dialog.openOfficial'), item.official_url, 'secondary-link'));
-  }
-  if (item.source_url && item.source_url !== item.official_url && item.source_url !== item.release_notes_url) {
-    actions.append(externalLink(tr('dialog.openSource'), item.source_url, 'secondary-link'));
-  }
-  if (actions.children.length) body.append(actions);
-}
-
-async function openHistoryDetails(vendor, item, index) {
-  const dialog = $('#history-dialog');
-  const lang = I18N.getLang();
-  openDialogContext = { vendor, item, index };
-  const needsEnrich = !item.release_summary?.enriched_at
-    || (lang !== 'pt-BR' && !item.release_summary?.translations?.[lang]);
-  populateHistoryDialog(vendor, item, index, needsEnrich);
-  if (!dialog.open) dialog.showModal();
-
-  if (!needsEnrich || !item.version) return;
-  try {
-    const resp = await fetch(`/driveradar/api/history/${encodeURIComponent(vendor)}/${encodeURIComponent(item.version)}?lang=${encodeURIComponent(lang)}`);
-    if (!resp.ok) {
-      populateHistoryDialog(vendor, item, index, false);
-      return;
-    }
-    const enriched = await resp.json();
-    if (latestData?.history?.[vendor]) {
-      const idx = latestData.history[vendor].findIndex((h) => h.version === enriched.version);
-      if (idx !== -1) latestData.history[vendor][idx] = enriched;
-    }
-    openDialogContext = { vendor, item: enriched, index };
-    if (dialog.open) {
-      populateHistoryDialog(vendor, enriched, index, false);
-      renderHistory(latestData?.history || {});
-    }
-  } catch (_) {
-    if (dialog.open) populateHistoryDialog(vendor, item, index, false);
-  }
-}
-
-function renderHistoryFilters(history) {
-  const container = $('#history-filters');
-  container.replaceChildren();
-  const options = [['all', tr('filter.all')], ...Object.keys(LABELS).map((v) => [v, SHORT_LABELS[v]])];
-  options.forEach(([key, label]) => {
-    const count = key === 'all'
-      ? Object.values(history || {}).reduce((sum, arr) => sum + (arr?.length || 0), 0)
-      : (history?.[key] || []).length;
-    const btn = node('button', `filter-pill ${activeHistoryVendor === key ? 'active' : ''}`, `${label} (${count})`);
-    btn.type = 'button';
-    btn.addEventListener('click', () => {
-      activeHistoryVendor = key;
-      renderHistory(history);
-    });
-    container.append(btn);
-  });
-}
-
-function matchesHistorySearch(item, query) {
-  if (!query) return true;
-  const rs = localizeSummary(item.release_summary, I18N.getLang()) || {};
-  const haystack = [
-    item.version,
-    item.channel,
-    localizeChannel(item.channel),
-    item.os_build,
-    item.date,
-    rs.headline,
-    rs.summary,
-    ...(rs.highlights || []),
-    ...(rs.fixed_issues || []),
-    ...(rs.known_issues || [])
-  ].filter(Boolean).join(' ').toLowerCase();
-  return haystack.includes(query);
-}
-
-function renderHistory(history) {
-  renderHistoryFilters(history || {});
-  const grid = $('#history-grid');
-  grid.replaceChildren();
-  const lang = I18N.getLang();
-  const query = historySearchQuery.trim().toLowerCase();
-  const vendors = activeHistoryVendor === 'all' ? Object.keys(LABELS) : [activeHistoryVendor];
-  const actionLabels = {
-    install: tr('action.install'),
-    observe: tr('action.observe'),
-    wait: tr('action.wait'),
-    do_not_install: tr('action.criticalBadge', null, 'CRÍTICO')
-  };
-  const actionTone = { install: 'teal', observe: 'blue', wait: 'amber', do_not_install: 'critical' };
-
-  vendors.forEach((vendor) => {
-    const box = node('article', 'history-card');
-    const allItems = history?.[vendor] || [];
-    const items = allItems.filter((item) => matchesHistorySearch(item, query));
-    const head = node('div', 'history-card-head');
-    head.append(node('h3', '', LABELS[vendor]));
-    head.append(node('span', 'pill muted', tr(items.length === 1 ? 'history.records' : 'history.recordsPlural', { count: items.length })));
-    box.append(head);
-
-    const list = node('ol');
-    if (!items.length) {
-      list.append(node('li', 'empty-row', query ? tr('history.emptyFilter') : tr('history.empty')));
-    }
-    const currentVersion = latestData?.drivers?.[vendor]?.version;
-    items.forEach((item, index) => {
-      const row = node('li');
-      const button = node('button', 'history-row');
-      button.type = 'button';
-      button.setAttribute('aria-label', `${LABELS[vendor]} ${item.version}`);
-      const main = node('div', 'history-row-main');
-      const titleRow = node('div', 'history-row-title');
-      titleRow.append(node('strong', '', item.version));
-      if (item.verification?.score !== undefined && item.verification?.score !== null) {
-        titleRow.append(node('span', 'pill teal', `${item.verification.score}%`));
-      }
-      main.append(titleRow);
-
-      const nextItem = items[index + 1];
-      const delta = nextItem ? daysBetween(item.date, nextItem.date) : null;
-      const dateParts = [formatDate(item.date)];
-      if (delta !== null) dateParts.push(`+${delta}d`);
-      if (item.channel) dateParts.push(localizeChannel(item.channel));
-      if (item.os_build) dateParts.push(`Build ${item.os_build}`);
-      main.append(node('small', '', dateParts.join(' · ')));
-
-      const localSummary = localizeSummary(item.release_summary, lang);
-      const headline = localSummary?.headline;
-      if (headline) main.append(node('div', 'history-snippet', headline));
-
-      const metaCol = node('div', 'history-row-meta');
-      const isCurrent = item.version === currentVersion;
-      metaCol.append(node('span', `tag-action ${isCurrent ? 'current' : ''}`, isCurrent ? tr('history.current') : tr('history.detailsLink')));
-      if (localSummary?.recommendation_action || localSummary?.risk_level) {
-        const riskInfo = resolveRisk(localSummary);
-        const act = riskInfo.level === 'critical' ? 'do_not_install' : (localSummary.recommendation_action || 'wait');
-        metaCol.append(node('span', `pill ${actionTone[act] || 'muted'}`, actionLabels[act] || act));
-      }
-      button.append(main, metaCol);
-      button.addEventListener('click', () => openHistoryDetails(vendor, item, index));
-      row.append(button);
-      list.append(row);
-    });
-    box.append(list);
-    grid.append(box);
-  });
-}
-
-function alertFingerprint(alert) {
-  return [alert.title || '', alert.link || '', alert.published_at || ''].join('|');
-}
-
-function defaultAlertPreferences() {
-  return { enabled: false, categories: Object.fromEntries(ALERT_CATEGORIES.map((category) => [category, true])) };
-}
-
-function getAlertPreferences() {
-  try {
-    const stored = JSON.parse(localStorage.getItem(ALERT_PREFS_KEY));
-    const defaults = defaultAlertPreferences();
-    return {
-      enabled: stored?.enabled === true,
-      categories: Object.fromEntries(ALERT_CATEGORIES.map((category) => [category, stored?.categories?.[category] ?? defaults.categories[category]]))
-    };
-  } catch (_) {
-    return defaultAlertPreferences();
-  }
-}
-
-function setNotificationState() {
-  const preferences = getAlertPreferences();
-  const selected = ALERT_CATEGORIES.filter((category) => preferences.categories[category]).length;
-  const supported = window.isSecureContext && 'Notification' in window && 'serviceWorker' in navigator;
-  const active = supported && preferences.enabled && Notification.permission === 'granted';
-  let status = active
-    ? tr(selected === 1 ? 'status.notifActive' : 'status.notifActivePlural', { count: selected })
-    : tr('status.notifOff');
-  if (!supported) status = tr('status.notifUnsupported');
-  if (supported && Notification.permission === 'denied') status = tr('status.notifBlocked');
-  $('#notification-status').textContent = status;
-  $('#notification-label').textContent = active
-    ? tr('header.alertsCount', { count: selected })
-    : tr('header.alertsConfig');
-  $('#notification-button').classList.toggle('active', active);
-}
-
-async function showBrowserNotification(title, options) {
-  if (notificationRegistration) {
-    await notificationRegistration.showNotification(title, options);
-    return;
-  }
-  new Notification(title, options);
-}
-
-function extractVerdictSnapshot(data) {
-  const out = {};
-  Object.entries(data?.drivers || {}).forEach(([vendor, drv]) => {
-    const ver = drv?.version;
-    const assessment = data?.advisor?.assessments?.[vendor];
-    if (!ver || assessment?.status !== 'ready') return;
-    const risk = resolveRisk(assessment);
-    out[vendor] = { version: ver, action: risk.action, level: risk.level };
-  });
-  return out;
-}
-
-function rememberCurrentNotifications(data) {
-  if (!data) return;
-  const alerts = data?.security_alerts || [];
-  const versions = Object.fromEntries(Object.entries(data?.drivers || {}).map(([vendor, item]) => [vendor, item?.version || null]));
-  localStorage.setItem(SEEN_ALERTS_KEY, JSON.stringify(alerts.map(alertFingerprint).slice(0, 100)));
-  localStorage.setItem(SEEN_VERSIONS_KEY, JSON.stringify(versions));
-  localStorage.setItem(SEEN_VERDICTS_KEY, JSON.stringify(extractVerdictSnapshot(data)));
-}
-
-async function notifyChanges(data) {
-  const preferences = getAlertPreferences();
-  if (!preferences.enabled || !('Notification' in window) || Notification.permission !== 'granted') return;
-  const alerts = data?.security_alerts || [];
-  const fingerprints = alerts.map(alertFingerprint);
-  const saved = localStorage.getItem(SEEN_ALERTS_KEY);
-  if (!saved) {
-    rememberCurrentNotifications(data);
-    return;
-  }
-
-  let seen = [];
-  try { seen = JSON.parse(saved); } catch (_) { seen = []; }
-  const fresh = preferences.categories.vulnerabilities
-    ? alerts.filter((alert) => !seen.includes(alertFingerprint(alert)))
-    : [];
-  localStorage.setItem(SEEN_ALERTS_KEY, JSON.stringify(fingerprints.slice(0, 100)));
-  for (const alert of fresh.slice(0, 3)) {
-    await showBrowserNotification(tr('notif.alertTitle', null, 'DriveRadar Alert'), {
-      body: alert.title || '',
-      icon: '/driveradar/static/logo.png',
-      badge: '/driveradar/static/favicon-16.png',
-      tag: `driveradar-${alertFingerprint(alert)}`,
-      data: { url: safeUrl(alert.link || '/driveradar/') }
-    });
-  }
-
-  let previousVersions = {};
-  try { previousVersions = JSON.parse(localStorage.getItem(SEEN_VERSIONS_KEY)) || {}; } catch (_) { previousVersions = {}; }
-  let previousVerdicts = {};
-  try { previousVerdicts = JSON.parse(localStorage.getItem(SEEN_VERDICTS_KEY)) || {}; } catch (_) { previousVerdicts = {}; }
-
-  const currentVersions = Object.fromEntries(Object.entries(data?.drivers || {}).map(([vendor, item]) => [vendor, item?.version || null]));
-  const currentVerdicts = extractVerdictSnapshot(data);
-  localStorage.setItem(SEEN_VERSIONS_KEY, JSON.stringify(currentVersions));
-  localStorage.setItem(SEEN_VERDICTS_KEY, JSON.stringify({ ...previousVerdicts, ...currentVerdicts }));
-
-  const riskRank = { low: 0, moderate: 1, high: 2, critical: 3 };
-  for (const vendor of ALERT_CATEGORIES.filter((category) => category !== 'vulnerabilities')) {
-    if (!preferences.categories[vendor]) continue;
-    const version = currentVersions[vendor];
-    const curVerdict = currentVerdicts[vendor];
-    const prevVerdict = previousVerdicts[vendor];
-    if (version && previousVersions[vendor] && previousVersions[vendor] !== version) {
-      const actLabel = localizeActionLabel(curVerdict?.action || 'observe');
-      await showBrowserNotification(tr('notif.newReleaseTitle', { vendor: LABELS[vendor], version }), {
-        body: tr('notif.newReleaseBody', { action: actLabel }),
-        icon: '/driveradar/static/logo.png',
-        badge: '/driveradar/static/favicon-16.png',
-        tag: `driveradar-version-${vendor}-${version}`,
-        data: { url: '/driveradar/' }
-      });
-    } else if (
-      version &&
-      curVerdict &&
-      prevVerdict &&
-      prevVerdict.version === version &&
-      (curVerdict.level === 'critical' || curVerdict.level === 'high') &&
-      (riskRank[curVerdict.level] || 0) > (riskRank[prevVerdict.level] || 0)
-    ) {
-      await showBrowserNotification(tr('notif.escalationTitle', { vendor: LABELS[vendor], version }), {
-        body: tr('notif.escalationBody', { action: localizeActionLabel(curVerdict.action) }),
-        icon: '/driveradar/static/logo.png',
-        badge: '/driveradar/static/favicon-16.png',
-        tag: `driveradar-escalation-${vendor}-${version}-${curVerdict.level}`,
-        data: { url: '/driveradar/' }
+  const ORDER = ['nvidia', 'amd', 'intel', 'windows'];
+  const VERDICT_TONE = { install: 'safe', observe: 'soak', wait: 'caution', avoid: 'danger' };
+  const VERDICT_ICON = { install: 'check', observe: 'eye', wait: 'pause', avoid: 'x' };
+  const SEVERITY_TONE = { critical: 'danger', high: 'caution', medium: 'soak' };
+  const NOTIFY_CATEGORIES = [...ORDER, 'vulnerabilities'];
+
+  const I18N = window.DriveRadarI18n;
+  const t = (key, vars = null, fallback = '') => I18N.t(key, vars, fallback);
+
+  // ---------------------------------------------------------------------------
+  // DOM helpers (safe: textContent only)
+  // ---------------------------------------------------------------------------
+  const $ = (sel) => document.querySelector(sel);
+
+  function h(tag, attrs = null, ...children) {
+    const el = document.createElement(tag);
+    if (attrs) {
+      Object.entries(attrs).forEach(([key, value]) => {
+        if (value === null || value === undefined || value === false) return;
+        if (key === 'class') el.className = value;
+        else if (key === 'dataset') Object.assign(el.dataset, value);
+        else if (key.startsWith('on') && typeof value === 'function') el.addEventListener(key.slice(2), value);
+        else el.setAttribute(key, value === true ? '' : String(value));
       });
     }
-  }
-}
-
-function syncAlertForm() {
-  const preferences = getAlertPreferences();
-  $('#alerts-enabled').checked = preferences.enabled;
-  document.querySelectorAll('[name="alert-category"]').forEach((input) => { input.checked = preferences.categories[input.value]; });
-  syncSelectAll();
-  $('#alerts-form-error').hidden = true;
-}
-
-function syncSelectAll() {
-  const inputs = [...document.querySelectorAll('[name="alert-category"]')];
-  const selected = inputs.filter((input) => input.checked).length;
-  $('#alert-category-all').checked = selected === inputs.length;
-  $('#alert-category-all').indeterminate = selected > 0 && selected < inputs.length;
-}
-
-async function saveAlertPreferences(event) {
-  event.preventDefault();
-  const enabled = $('#alerts-enabled').checked;
-  const categories = Object.fromEntries([...document.querySelectorAll('[name="alert-category"]')].map((input) => [input.value, input.checked]));
-  const error = $('#alerts-form-error');
-  if (enabled && !Object.values(categories).some(Boolean)) {
-    error.textContent = tr('alertsDialog.categories');
-    error.hidden = false;
-    return;
-  }
-  if (enabled && Notification.permission !== 'granted') {
-    const permission = await Notification.requestPermission();
-    if (permission !== 'granted') {
-      error.textContent = tr('status.notifBlocked');
-      error.hidden = false;
-      return;
-    }
-  }
-  localStorage.setItem(ALERT_PREFS_KEY, JSON.stringify({ enabled, categories }));
-  rememberCurrentNotifications(latestData);
-  setNotificationState();
-  $('#alerts-dialog').close();
-  if (enabled) {
-    await showBrowserNotification('DriveRadar', {
-      body: tr('alertsDialog.save'),
-      icon: '/driveradar/static/logo.png', badge: '/driveradar/static/favicon-16.png',
-      tag: 'driveradar-preferences', data: { url: '/driveradar/' }
+    children.flat().forEach((child) => {
+      if (child === null || child === undefined || child === false) return;
+      el.append(child instanceof Node ? child : document.createTextNode(String(child)));
     });
+    return el;
   }
-}
 
-async function initNotifications() {
-  const button = $('#notification-button');
-  const supported = window.isSecureContext && 'Notification' in window && 'serviceWorker' in navigator;
-  if (!supported) button.disabled = true;
-  if (supported) {
+  /** replaceChildren() would stringify null/false as text nodes — filter them first. */
+  function fill(el, ...children) {
+    el.replaceChildren(...children.flat().filter((child) => child !== null && child !== undefined && child !== false));
+    return el;
+  }
+
+  const ICON_PATHS = {
+    check: ['M5 12.5l4.5 4.5L19 7.5'],
+    eye: ['M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z', 'M12 9a3 3 0 1 0 0 6 3 3 0 1 0 0-6z'],
+    pause: ['M9 6.5v11', 'M15 6.5v11'],
+    x: ['M7 7l10 10', 'M17 7L7 17'],
+    alert: ['M12 3.5l9.5 16.5h-19L12 3.5z', 'M12 10v4.5', 'M12 17.2v.3'],
+    shield: ['M12 3l8 3v6c0 4.5-3.4 8.3-8 9-4.6-.7-8-4.5-8-9V6l8-3z', 'M8.5 12l2.5 2.5 4.5-5'],
+    download: ['M12 4v11', 'M7 10l5 5 5-5', 'M5 20h14'],
+    arrow: ['M5 12h14', 'M13 6l6 6-6 6'],
+    sun: ['M12 8a4 4 0 1 0 0 8 4 4 0 1 0 0-8z', 'M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4'],
+    moon: ['M20.5 13.3A8.5 8.5 0 1 1 10.7 3.5a6.6 6.6 0 0 0 9.8 9.8z'],
+    monitor: ['M3 5h18v11H3z', 'M8 20h8', 'M12 16v4'],
+    bell: ['M6 9a6 6 0 1 1 12 0c0 6.5 2.5 8.5 2.5 8.5h-17S6 15.5 6 9z', 'M10 21a2 2 0 0 0 4 0'],
+    external: ['M14 4h6v6', 'M20 4l-9 9', 'M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5'],
+    copy: ['M9 9h11v11H9z', 'M5 15H4V4h11v1'],
+    file: ['M6 3h8l4 4v14H6z', 'M14 3v4h4']
+  };
+
+  function icon(name, strokeWidth = 2) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('viewBox', '0 0 24 24');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', String(strokeWidth));
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    (ICON_PATHS[name] || []).forEach((d) => {
+      const path = document.createElementNS(ns, 'path');
+      path.setAttribute('d', d);
+      svg.append(path);
+    });
+    return svg;
+  }
+
+  function verdictIcon(verdict, extraClass = '') {
+    return h('span', { class: `vicon ${extraClass}`.trim(), dataset: { tone: VERDICT_TONE[verdict] || 'caution' } },
+      icon(VERDICT_ICON[verdict] || 'pause', 2.6));
+  }
+
+  function safeUrl(value) {
     try {
-      notificationRegistration = await navigator.serviceWorker.register('/driveradar/service-worker.js', { scope: '/driveradar/' });
+      const url = new URL(String(value || ''), window.location.origin);
+      if (url.username || url.password) return null;
+      return ['https:', 'http:'].includes(url.protocol) ? url.href : null;
     } catch (_) {
-      button.disabled = true;
+      return null;
     }
   }
-  setNotificationState();
-  button.addEventListener('click', () => { syncAlertForm(); $('#alerts-dialog').showModal(); });
-  $('#alerts-dialog-close').addEventListener('click', () => $('#alerts-dialog').close());
-  $('#alerts-dialog').addEventListener('click', (event) => { if (event.target === $('#alerts-dialog')) $('#alerts-dialog').close(); });
-  $('#alerts-form').addEventListener('submit', saveAlertPreferences);
-  $('#alert-category-all').addEventListener('change', (event) => {
-    document.querySelectorAll('[name="alert-category"]').forEach((input) => { input.checked = event.target.checked; });
-    syncSelectAll();
-  });
-  document.querySelectorAll('[name="alert-category"]').forEach((input) => input.addEventListener('change', syncSelectAll));
-}
 
-function renderSourceFilters(sources) {
-  const container = $('#source-filters');
-  container.replaceChildren();
-  const counts = {
-    all: sources.length,
-    reachable: sources.filter((s) => s.status === 'reachable').length,
-    matched: sources.filter((s) => (s.matched_versions || []).length > 0).length,
-    unavailable: sources.filter((s) => s.status !== 'reachable').length
+  function extLink(label, url, className = '') {
+    const href = safeUrl(url);
+    if (!href) return h('span', { class: className }, label);
+    return h('a', { class: className, href, target: '_blank', rel: 'noopener noreferrer' }, label);
+  }
+
+  function toast(message) {
+    document.querySelectorAll('.toast').forEach((el) => el.remove());
+    const el = h('div', { class: 'toast', role: 'status' }, message);
+    document.body.append(el);
+    setTimeout(() => el.remove(), 2600);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Formatting
+  // ---------------------------------------------------------------------------
+  function parseDate(value) {
+    if (!value) return null;
+    const raw = String(value);
+    const date = /^\d{4}-\d{2}-\d{2}$/.test(raw)
+      ? new Date(`${raw}T12:00:00Z`)
+      : new Date(Number(value) && Number(value) < 1e11 ? Number(value) * 1000 : raw);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  function formatDate(value) {
+    const date = parseDate(value);
+    if (!date) return t('date.unknown');
+    return new Intl.DateTimeFormat(I18N.locale(), { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'UTC' }).format(date);
+  }
+
+  function relativeDay(value) {
+    const date = parseDate(value);
+    if (!date) return '';
+    const days = Math.floor((Date.now() - date.getTime()) / 86400000);
+    if (days <= 0) return t('date.today');
+    if (days === 1) return t('date.yesterday');
+    return t('date.daysAgo', { n: days });
+  }
+
+  function relativeTime(value) {
+    const date = parseDate(value);
+    if (!date) return '';
+    const minutes = Math.max(0, Math.round((Date.now() - date.getTime()) / 60000));
+    if (minutes < 1) return t('time.justNow');
+    if (minutes < 60) return t('time.minutesAgo', { n: minutes });
+    const hours = Math.round(minutes / 60);
+    if (hours < 48) return t('time.hoursAgo', { n: hours });
+    return relativeDay(value);
+  }
+
+  function verdictLabel(decision) {
+    if (!decision) return t('verdict.wait');
+    if (decision.verdict === 'install' && decision.caveat) return t('verdict.installCaveat');
+    return t(`verdict.${decision.verdict}`);
+  }
+
+  function reasonText(decision) {
+    return decision?.reason || t(`reason.${decision?.reason_code || 'insufficient_evidence'}`);
+  }
+
+  function localizeChannel(channel) {
+    const raw = String(channel || '').trim();
+    const low = raw.toLowerCase();
+    if (low.includes('preview opcional')) return t('channel.previewD');
+    if (low.includes('segurança (b)') || low.includes('seguranca (b)')) return t('channel.securityB');
+    if (low.includes('emergencial') || low.includes('out-of-band')) return t('channel.outOfBand');
+    return raw;
+  }
+
+  function confidenceLabel(level) {
+    return t(`trust.${['high', 'medium', 'low'].includes(level) ? level : 'low'}`);
+  }
+
+  // ---------------------------------------------------------------------------
+  // API
+  // ---------------------------------------------------------------------------
+  async function getJson(path) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+    try {
+      const response = await fetch(`${API}${path}`, {
+        headers: { Accept: 'application/json' },
+        credentials: 'same-origin',
+        signal: controller.signal
+      });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return await response.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  const lang = () => encodeURIComponent(I18N.getLang());
+
+  const state = {
+    overview: null,
+    detailCache: new Map(),
+    sources: null,
+    alertsExpanded: false,
+    drawerVendor: null,
+    retryDelay: 30000,
+    refreshTimer: null,
+    lastLoadedAt: 0
   };
-  [
-    ['all', tr('sources.all', { count: counts.all })],
-    ['reachable', tr('sources.reachable', { count: counts.reachable })],
-    ['matched', tr('sources.matched', { count: counts.matched })],
-    ['unavailable', tr('sources.unavailable', { count: counts.unavailable })]
-  ].forEach(([key, label]) => {
-    const btn = node('button', `filter-pill ${activeSourceFilter === key ? 'active' : ''}`, label);
-    btn.type = 'button';
-    btn.addEventListener('click', () => {
-      activeSourceFilter = key;
-      renderSources(latestData?.source_audit || {});
+
+  // ---------------------------------------------------------------------------
+  // Hero / status
+  // ---------------------------------------------------------------------------
+  function renderStatus(mode) {
+    const chip = $('#live-chip');
+    const text = $('#live-text');
+    const data = state.overview;
+    if (mode === 'error' && !data) {
+      chip.dataset.state = 'error';
+      text.textContent = t('status.error');
+      return;
+    }
+    if (!data) {
+      chip.dataset.state = 'loading';
+      text.textContent = t('status.loading');
+      return;
+    }
+    const collection = data.collection || {};
+    const ago = relativeTime(collection.collected_at || data.last_updated);
+    const degraded = (collection.failed_sources || []).length > 0 || data.status === 'partial' || mode === 'error';
+    chip.dataset.state = degraded ? 'stale' : 'live';
+    text.textContent = degraded
+      ? t('status.stale', { ago })
+      : t('status.live', { ago, count: collection.reachable_sources || '—' });
+  }
+
+  function renderSummary() {
+    const bar = $('#summary-bar');
+    bar.setAttribute('aria-label', t('summary.aria'));
+    const drivers = state.overview?.drivers || {};
+    fill(bar, ...ORDER.filter((v) => drivers[v]).map((vendor) => {
+      const decision = drivers[vendor].decision;
+      return h('a', { class: 'summary-pill', href: `#card-${vendor}`, dataset: { tone: VERDICT_TONE[decision.verdict] } },
+        verdictIcon(decision.verdict),
+        VENDORS[vendor].short,
+        h('small', null, verdictLabel(decision)));
+    }));
+  }
+
+  // ---------------------------------------------------------------------------
+  // Verdict cards
+  // ---------------------------------------------------------------------------
+  function renderSkeletons() {
+    fill($('#verdict-grid'), ...ORDER.map(() => h('article', { class: 'vcard vcard--skeleton', 'aria-hidden': 'true' },
+      h('div', { class: 'skeleton sk-head' }),
+      h('div', { class: 'skeleton sk-verdict' }),
+      h('div', { class: 'skeleton sk-line' }),
+      h('div', { class: 'skeleton sk-line short' }))));
+  }
+
+  function soakBlock(soak) {
+    if (!soak) return null;
+    return h('div', { class: 'soak', dataset: { tone: 'soak' } },
+      h('div', { class: 'soak__row' },
+        h('strong', null, t('card.soakDay', { day: soak.day, total: soak.total_days })),
+        h('span', null, soak.remaining_hours > 0 ? t('card.soakRemaining', { hours: Math.ceil(soak.remaining_hours) }) : '')),
+      h('div', { class: 'progress', role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': soak.progress_pct },
+        progressFill(soak.progress_pct)));
+  }
+
+  function progressFill(pct) {
+    const span = h('span');
+    span.style.width = `${Math.max(0, Math.min(100, Number(pct) || 0))}%`;
+    return span;
+  }
+
+  function escalationBlock(escalation) {
+    if (!escalation) return null;
+    return h('div', { class: 'escalation', role: 'note' }, icon('alert'),
+      t('card.escalated', {
+        from: t(`verdict.${escalation.from_verdict}`),
+        to: t(`verdict.${escalation.to_verdict}`),
+        ago: relativeTime(escalation.changed_at)
+      }));
+  }
+
+  function verdictBanner(decision, { full = false } = {}) {
+    const reason = h('p', { class: 'verdict__reason' }, reasonText(decision));
+    return h('div', { class: `verdict${full ? ' verdict--full' : ''}`, dataset: { tone: decision.tone } },
+      verdictIcon(decision.verdict),
+      h('div', { class: 'verdict__body' },
+        h('p', { class: 'verdict__label' }, verdictLabel(decision)),
+        reason));
+  }
+
+  function trustLine(card) {
+    const verification = card.verification || {};
+    const count = verification.independent_publishers || 0;
+    const conf = confidenceLabel(card.decision.confidence);
+    let text = count === 1 ? t('trust.lineOne', { conf }) : t('trust.line', { conf, count });
+    if (!card.decision.data_fresh) text = t('trust.stale');
+    else if (!count) text = t('trust.none');
+    return h('div', { class: 'trust' }, icon('shield'), h('span', null, text));
+  }
+
+  function canDownload(card) {
+    return ['install', 'observe'].includes(card.decision.verdict) && safeUrl(card.download_link || card.official_url);
+  }
+
+  function renderCard(vendor, card) {
+    const decision = card.decision;
+    const meta = h('p', { class: 'vcard__meta' },
+      h('strong', null, t('card.version', { version: card.version })),
+      ` · ${formatDate(card.release_date)} (${relativeDay(card.release_date)})`);
+    const head = h('div', { class: 'vcard__head' },
+      h('span', { class: 'vendor-mark', 'aria-hidden': 'true' }, VENDORS[vendor].mark),
+      h('div', { class: 'vcard__title' }, h('h3', null, VENDORS[vendor].name), meta),
+      decision.data_fresh ? null : h('span', { class: 'badge badge--warn', title: t('card.staleTitle') }, t('card.stale')));
+
+    const points = (decision.key_points || []).slice(0, 2);
+    const actions = h('div', { class: 'vcard__actions' },
+      h('button', { class: 'btn btn--secondary btn--sm', type: 'button', onclick: () => openDrawer(vendor) }, t('card.details')),
+      canDownload(card)
+        ? h('a', { class: 'btn btn--primary btn--sm', href: safeUrl(card.download_link || card.official_url), target: '_blank', rel: 'noopener noreferrer' }, icon('download'), t('card.download'))
+        : null);
+
+    return h('article', { class: 'vcard', id: `card-${vendor}`, dataset: { tone: decision.tone }, 'aria-label': `${VENDORS[vendor].name}: ${verdictLabel(decision)}` },
+      head,
+      verdictBanner(decision),
+      escalationBlock(decision.escalation),
+      soakBlock(decision.soak),
+      points.length ? h('ul', { class: 'points' }, points.map((p) => h('li', null, p))) : null,
+      h('div', { class: 'vcard__foot' }, trustLine(card), actions));
+  }
+
+  function renderCards() {
+    const grid = $('#verdict-grid');
+    const drivers = state.overview?.drivers || {};
+    fill(grid, ...ORDER.filter((v) => drivers[v]).map((v) => renderCard(v, drivers[v])));
+    grid.setAttribute('aria-busy', 'false');
+  }
+
+  // ---------------------------------------------------------------------------
+  // Alerts
+  // ---------------------------------------------------------------------------
+  function renderAlerts() {
+    const list = $('#alert-list');
+    const alerts = state.overview?.security_alerts || [];
+    if (!alerts.length) {
+      fill(list, h('div', { class: 'empty' }, icon('shield'), t('alerts.empty')));
+      return;
+    }
+    const visible = state.alertsExpanded ? alerts : alerts.slice(0, ALERTS_COLLAPSED);
+    const rows = visible.map((alert) => {
+      const tone = SEVERITY_TONE[alert.severity] || 'soak';
+      const vendors = (alert.vendors || []).filter((v) => VENDORS[v]).map((v) => VENDORS[v].short).join(', ');
+      const votes = window.DriveRadarVotes?.renderAlertVoteBar(alert) || null;
+      return h('div', { class: 'alert-row' },
+        h('span', { class: 'sev', dataset: { tone } }, t(`sev.${alert.severity}`, null, alert.severity)),
+        h('div', null,
+          extLink(alert.title, alert.link, 'alert-row__title'),
+          h('div', { class: 'alert-row__meta' },
+            h('span', null, alert.source),
+            alert.published_at ? h('span', null, `· ${relativeTime(alert.published_at)}`) : null,
+            vendors ? h('span', null, `· ${vendors}`) : null)),
+        votes);
     });
-    container.append(btn);
-  });
-}
-
-function renderSources(audit) {
-  const sources = audit.sources || [];
-  renderSourceFilters(sources);
-  const list = $('#source-list');
-  list.replaceChildren();
-  $('#source-summary').textContent = tr('sources.summary', {
-    reachable: audit.reachable_sources || 0,
-    configured: audit.configured_sources || 0,
-    publishers: audit.independent_publishers || 0
-  });
-
-  const query = sourceSearchQuery.trim().toLowerCase();
-  const filtered = sources.filter((s) => {
-    if (activeSourceFilter === 'reachable' && s.status !== 'reachable') return false;
-    if (activeSourceFilter === 'matched' && !(s.matched_versions || []).length) return false;
-    if (activeSourceFilter === 'unavailable' && s.status === 'reachable') return false;
-    if (query) {
-      const text = `${s.name} ${s.publisher} ${s.tier}`.toLowerCase();
-      if (!text.includes(query)) return false;
+    const children = [...rows];
+    if (alerts.length > ALERTS_COLLAPSED) {
+      children.push(h('div', { class: 'alerts__more' },
+        h('button', {
+          class: 'btn btn--ghost btn--sm',
+          type: 'button',
+          onclick: () => { state.alertsExpanded = !state.alertsExpanded; renderAlerts(); }
+        }, state.alertsExpanded ? t('alerts.showLess') : t('alerts.showAll', { count: alerts.length }))));
     }
-    return true;
-  });
-
-  if (!filtered.length) {
-    const empty = node('div', 'source-row');
-    empty.append(node('small', '', tr('sources.empty')));
-    list.append(empty);
-    return;
+    fill(list, ...children);
   }
 
-  filtered.forEach((source) => {
-    const row = node('div', 'source-row');
-    const info = node('div');
-    info.append(externalLink(source.name, source.url));
-    const matches = (source.matched_versions || []).length ? ` · Match: ${source.matched_versions.join(', ')}` : '';
-    info.append(node('small', '', `${source.publisher} · ${source.tier}${matches}`));
-    row.append(info);
-    const statusText = source.status === 'reachable'
-      ? `${source.latency_ms} ms`
-      : `${tr('sources.down')}${source.http_status ? ` (${source.http_status})` : ''}`;
-    row.append(node('span', `source-status ${source.status}`, statusText));
-    list.append(row);
-  });
-}
-
-function renderMetrics(data) {
-  const collection = data.collection || {};
-  const drivers = Object.values(data.drivers || {});
-  const verifiedCount = drivers.filter((item) => item?.verification?.primary_confirmed).length;
-  const avgScore = drivers.length
-    ? Math.round(drivers.reduce((sum, item) => sum + Number(item?.verification?.score || 0), 0) / drivers.length)
-    : 0;
-  const conflicts = drivers.reduce((sum, item) => sum + (item?.verification?.conflicts?.length || 0), 0);
-  const alertsCount = (data.security_alerts || []).length;
-
-  $('#metric-reachable').textContent = `${collection.reachable_sources || 0}/${collection.configured_sources || 0}`;
-  $('#metric-reachable-sub').textContent = `${collection.independent_publishers || 0} ${tr('metrics.publishers')}`;
-  $('#metric-drivers').textContent = `${verifiedCount}/${drivers.length || 4}`;
-  $('#metric-drivers-sub').textContent = verifiedCount === (drivers.length || 4) ? tr('metrics.allVerified') : tr('metrics.partialVerified');
-  $('#metric-confidence').textContent = `${avgScore}%`;
-  $('#metric-confidence-sub').textContent = tr('metrics.confidenceSub');
-  $('#metric-conflicts').textContent = `${conflicts}`;
-  $('#metric-conflicts-sub').textContent = tr(alertsCount === 1 ? 'metrics.conflictsSub' : 'metrics.conflictsSubPlural', { count: alertsCount });
-}
-
-function renderAll(data) {
-  if (!data) return;
-  renderMetrics(data);
-  renderDrivers(data.drivers || {}, data.advisor || {});
-  renderAlerts(data.security_alerts || []);
-  renderHistory(data.history || {});
-  renderSources(data.source_audit || {});
-  const pulse = document.querySelector('.pulse');
-  if (pulse) {
-    pulse.classList.toggle('partial', data.status === 'partial');
-    pulse.classList.remove('error');
+  // ---------------------------------------------------------------------------
+  // How it works
+  // ---------------------------------------------------------------------------
+  function renderLegend() {
+    fill($('#legend'), ...['install', 'observe', 'wait', 'avoid'].map((verdict) =>
+      h('div', { class: 'legend__item', dataset: { tone: VERDICT_TONE[verdict] } },
+        verdictIcon(verdict),
+        h('div', null, h('strong', null, t(`verdict.${verdict}`)), h('span', null, t(`legend.${verdict}`))))));
   }
-  $('#system-label').textContent = data.status === 'partial'
-    ? tr('status.partial')
-    : data.status === 'warming'
-      ? tr('status.warming')
-      : tr('status.done');
-  $('#updated-at').textContent = tr('status.lastSync', { date: formatDate(data.last_updated, true) });
-  $('#analysis-at').textContent = data.advisor?.status === 'ready' && data.advisor?.last_analysis_at
-    ? tr('status.analysisAt', { date: formatDate(data.advisor.last_analysis_at, true) })
-    : data.advisor?.status === 'pending'
-      ? tr('status.analysisPending')
-      : tr('status.analysisUnavailable');
-}
 
-async function loadData(isManual = false) {
-  const refreshBtn = $('#refresh-button');
-  if (isManual && refreshBtn) {
-    refreshBtn.disabled = true;
-    refreshBtn.classList.add('spinning');
+  function renderTrustRow() {
+    const c = state.overview?.collection || {};
+    const interval = Number(c.interval_seconds || 3600);
+    const intervalLabel = interval >= 3600 ? t('stat.hours', { n: Math.round(interval / 3600) }) : t('stat.minutes', { n: Math.round(interval / 60) });
+    const stats = [
+      [c.configured_sources ?? '—', t('stat.configured')],
+      [c.reachable_sources ?? '—', t('stat.reachable')],
+      [c.independent_publishers ?? '—', t('stat.publishers')],
+      [intervalLabel, t('stat.interval')]
+    ];
+    fill($('#trust-row'), ...stats.map(([value, label]) =>
+      h('div', { class: 'stat' }, h('div', { class: 'stat__value' }, value), h('div', { class: 'stat__label' }, label))));
   }
-  $('#error-box').hidden = true;
-  try {
-    const response = await fetch(`/driveradar/api/data?t=${Date.now()}`, { headers: { Accept: 'application/json' } });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const data = await response.json();
-    latestData = data;
-    renderAll(data);
-    if (window.DriveRadarVotes) {
-      window.DriveRadarVotes.refreshSession();
-    }
-    await notifyChanges(data);
-    ['drivers-section', 'alerts-section', 'history-section', 'sources-section'].forEach((id) => { document.getElementById(id).hidden = false; });
-    $('#loading').hidden = true;
-  } catch (error) {
-    $('#loading').hidden = true;
-    const pulse = document.querySelector('.pulse');
-    if (pulse) pulse.classList.add('error');
-    $('#system-label').textContent = tr('status.connFail');
-    const box = $('#error-box');
-    box.textContent = `${tr('status.connFail')}: ${error.message}`;
-    box.hidden = false;
-  } finally {
-    if (refreshBtn) {
-      refreshBtn.disabled = false;
-      refreshBtn.classList.remove('spinning');
+
+  async function loadSources() {
+    const grid = $('#source-grid');
+    if (state.sources) return renderSources();
+    fill(grid, h('p', { class: 'tech' }, t('sources.loading')));
+    try {
+      state.sources = await getJson('/sources');
+      renderSources();
+    } catch (_) {
+      fill(grid, h('p', { class: 'form-error' }, t('detail.error')));
     }
   }
-}
 
-function applyTheme(pref) {
-  const effective = pref === 'system'
-    ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark')
-    : pref;
-  document.documentElement.dataset.theme = VALID_THEMES.includes(effective) ? effective : 'dark';
-}
+  function renderSources() {
+    const data = state.sources;
+    if (!data) return;
+    $('#sources-summary').textContent = t('sources.summary', { ok: data.reachable_sources, total: data.configured_sources });
+    fill($('#source-grid'), ...(data.sources || []).map((src) =>
+      h('div', { class: 'source-item' },
+        h('span', { class: `status-dot${src.reachable ? '' : ' off'}`, 'aria-hidden': 'true' }),
+        extLink(src.name, src.url),
+        h('small', null, src.tier))));
+  }
 
-function initTheme() {
-  const saved = localStorage.getItem('driveradar-theme');
-  const pref = VALID_THEMES.includes(saved) ? saved : 'system';
-  applyTheme(pref);
-  const select = $('#theme-select');
-  if (select) {
-    select.value = pref;
-    select.addEventListener('change', (event) => {
-      const next = VALID_THEMES.includes(event.target.value) ? event.target.value : 'system';
-      localStorage.setItem('driveradar-theme', next);
+  // ---------------------------------------------------------------------------
+  // Detail drawer
+  // ---------------------------------------------------------------------------
+  function selectTab(name) {
+    document.querySelectorAll('#detail-drawer .tab').forEach((tab) => {
+      const active = tab.dataset.tab === name;
+      tab.setAttribute('aria-selected', String(active));
+      tab.tabIndex = active ? 0 : -1;
+    });
+    ['summary', 'evidence', 'history'].forEach((panel) => { $(`#panel-${panel}`).hidden = panel !== name; });
+  }
+
+  function textsOf(list) {
+    return (Array.isArray(list) ? list : []).map((item) => (typeof item === 'string' ? item : item?.text)).filter(Boolean);
+  }
+
+  function pointsBlock(title, items, variant) {
+    if (!items.length) return null;
+    return h('section', { class: 'block' }, h('h3', null, title),
+      h('ul', { class: `points points--${variant}` }, items.map((text) => h('li', null, text))));
+  }
+
+  function copyButton(value) {
+    return h('button', {
+      class: 'btn btn--ghost btn--sm',
+      type: 'button',
+      onclick: async (event) => {
+        try {
+          await navigator.clipboard.writeText(value);
+          event.currentTarget.textContent = t('detail.copied');
+        } catch (_) { /* clipboard unavailable */ }
+      }
+    }, icon('copy'), t('detail.copy'));
+  }
+
+  function renderSummaryPanel(detail) {
+    const { driver, decision, assessment } = detail;
+    const notes = driver.structured_notes || {};
+    const ready = assessment && assessment.status === 'ready';
+    const improved = ready ? textsOf(assessment.positive_signals) : [];
+    const issues = ready ? textsOf(assessment.risk_signals) : [];
+    const kv = h('dl', { class: 'kv' });
+    const addKv = (label, value) => { if (value) kv.append(h('dt', null, label), h('dd', null, value)); };
+    addKv(t('detail.released'), `${formatDate(driver.release_date)} (${relativeDay(driver.release_date)})`);
+    addKv(t('detail.channel'), localizeChannel(driver.channel));
+    addKv(t('detail.build'), driver.os_build);
+    addKv(t('detail.size'), driver.file_size);
+    if (driver.sha256) {
+      kv.append(h('dt', null, t('detail.sha')), h('dd', null, h('span', { class: 'mono' }, driver.sha256), ' ', copyButton(driver.sha256)));
+    }
+    const downloadUrl = safeUrl(driver.download_link || driver.official_url);
+    const primaryDownload = ['install', 'observe'].includes(decision.verdict);
+    const actions = h('div', { class: 'actions-row' },
+      downloadUrl ? h('a', { class: `btn ${primaryDownload ? 'btn--primary' : 'btn--secondary'}`, href: downloadUrl, target: '_blank', rel: 'noopener noreferrer' }, icon('download'), t('detail.download')) : null,
+      safeUrl(driver.release_notes_url) ? h('a', { class: 'btn btn--secondary', href: safeUrl(driver.release_notes_url), target: '_blank', rel: 'noopener noreferrer' }, icon('file'), t('detail.notes')) : null,
+      safeUrl(driver.source_url) ? h('a', { class: 'btn btn--ghost', href: safeUrl(driver.source_url), target: '_blank', rel: 'noopener noreferrer' }, icon('external'), t('detail.officialPage')) : null);
+
+    fill($('#panel-summary'), 
+      verdictBanner(decision, { full: true }),
+      escalationBlock(decision.escalation),
+      soakBlock(decision.soak),
+      h('section', { class: 'block' }, h('h3', null, t('detail.analysis')),
+        ready ? h('p', { class: 'lead-text' }, assessment.headline) : null,
+        h('p', null, ready ? assessment.summary : t('detail.noAnalysis'))),
+      pointsBlock(t('detail.improved'), improved.length ? improved : textsOf(notes.fixed_issues).slice(0, 5), 'good'),
+      pointsBlock(t('detail.issues'), issues.length ? issues : textsOf(notes.known_issues).slice(0, 5), 'bad'),
+      pointsBlock(t('detail.watch'), ready ? textsOf(assessment.watch_items) : [], 'watch'),
+      h('section', { class: 'block' }, h('h3', null, t('detail.file')), kv),
+      actions);
+  }
+
+  function breakdownLabel(step) {
+    const count = Number(step.count || 1);
+    if (step.code === 'independent_publishers' || step.code === 'version_conflicts') {
+      return t(`breakdown.${step.code}${count === 1 ? '' : 'Plural'}`, { count }, step.label);
+    }
+    return t(`breakdown.${step.code}`, null, step.label);
+  }
+
+  function renderEvidencePanel(detail) {
+    const { driver, assessment } = detail;
+    const verification = driver.verification || {};
+    const score = Number(verification.score || 0);
+    const agreements = [...new Map((verification.agreements || []).map((a) => [a.publisher || a.source_name, a])).values()];
+    const conflicts = verification.conflicts || [];
+    const citations = (assessment?.citations || []).filter((c) => safeUrl(c.url));
+    const stats = driver.statistical_crossover || {};
+
+    const meter = h('section', { class: 'block meter' },
+      h('h3', null, t('evidence.confidence')),
+      h('div', { class: 'meter__top' }, h('span', { class: 'meter__value tabular' }, `${score}%`), h('span', { class: 'meter__label' }, confidenceLabel(detail.decision.confidence))),
+      h('div', { class: 'progress' }, progressFill(score)),
+      h('p', { class: 'tech' }, t('evidence.confNote')));
+
+    const breakdown = (verification.breakdown || []).length
+      ? h('section', { class: 'block' }, h('h3', null, t('evidence.breakdown')),
+        h('ul', { class: 'breakdown' }, verification.breakdown.map((step) => {
+          const delta = Number(step.delta || 0);
+          const cls = step.kind === 'positive' ? 'pos' : step.kind === 'negative' ? 'neg' : 'neu';
+          return h('li', null, h('span', null, breakdownLabel(step)), h('span', { class: cls }, `${delta > 0 ? '+' : ''}${delta}`));
+        })))
+      : null;
+
+    const sources = h('section', { class: 'block' }, h('h3', null, t('evidence.sources')),
+      agreements.length
+        ? h('div', { class: 'chips' }, agreements.map((a) => extLink(a.publisher || a.source_name, a.url, `chip${a.tier === 'primary' ? ' chip--primary' : ''}`)))
+        : h('p', null, t('evidence.none')));
+
+    const conflictBlock = conflicts.length
+      ? h('section', { class: 'block' }, h('h3', null, t('evidence.conflicts')),
+        h('ul', { class: 'points points--watch' }, conflicts.map((c) => h('li', null, `${c.publisher || c.source_name}: ${c.version} — `, extLink(c.title || c.url, c.url)))))
+      : null;
+
+    const citationBlock = citations.length
+      ? h('section', { class: 'block' }, h('h3', null, t('evidence.citations')),
+        h('div', { class: 'chips' }, [...new Map(citations.map((c) => [c.url, c])).values()].map((c) => extLink(c.publisher || c.title, c.url, 'chip'))))
+      : null;
+
+    const voteBar = window.DriveRadarVotes?.renderDriverVoteBar(detail.vendor, driver.version, driver.community) || null;
+    const community = voteBar ? h('section', { class: 'block' }, h('h3', null, t('evidence.community')), voteBar) : null;
+
+    const techKv = h('dl', { class: 'kv' });
+    const addTech = (label, value) => { if (value !== undefined && value !== null && value !== '') techKv.append(h('dt', null, label), h('dd', { class: 'tabular' }, value)); };
+    addTech(t('evidence.risk'), `${detail.decision.risk_score}/100`);
+    addTech(t('evidence.neff'), stats.effective_sample_size_n_eff);
+    addTech(t('evidence.claims'), stats.admitted_claims);
+    addTech(t('evidence.defects'), stats.defect_claims);
+    addTech(t('evidence.fixes'), stats.mitigation_claims);
+    if (stats.wald_sprt) addTech(t('evidence.sprt'), `${stats.wald_sprt.decision} (Λ=${stats.wald_sprt.llr})`);
+    if (stats.weibull_exposure) addTech(t('evidence.exposure'), `${Math.round((stats.weibull_exposure.effective_exposure || 0) * 100)}%`);
+    const tech = h('details', { class: 'disclosure tech' }, h('summary', null, t('evidence.tech')), h('div', { class: 'disclosure__body' }, techKv));
+
+    fill($('#panel-evidence'), meter, breakdown, sources, conflictBlock, citationBlock, community, tech);
+  }
+
+  async function toggleHistoryItem(vendor, item, container, button) {
+    const open = button.getAttribute('aria-expanded') === 'true';
+    button.setAttribute('aria-expanded', String(!open));
+    if (open) { container.hidden = true; return; }
+    container.hidden = false;
+    if (container.dataset.loaded) return;
+    fill(container, h('p', null, t('history.loading')));
+    try {
+      const entry = await getJson(`/history/${encodeURIComponent(vendor)}/${encodeURIComponent(item.version)}?lang=${lang()}`);
+      const summary = entry.release_summary || {};
+      container.dataset.loaded = '1';
+      fill(container, 
+        summary.headline ? h('p', { class: 'lead-text' }, summary.headline) : null,
+        h('p', null, summary.summary || t('history.noSummary')),
+        pointsBlock(t('detail.improved'), textsOf(summary.fixed_issues), 'good'),
+        pointsBlock(t('detail.issues'), textsOf(summary.known_issues), 'bad'),
+        h('div', { class: 'actions-row' },
+          safeUrl(entry.release_notes_url) ? h('a', { class: 'btn btn--secondary btn--sm', href: safeUrl(entry.release_notes_url), target: '_blank', rel: 'noopener noreferrer' }, icon('file'), t('detail.notes')) : null,
+          safeUrl(entry.official_url) ? h('a', { class: 'btn btn--ghost btn--sm', href: safeUrl(entry.official_url), target: '_blank', rel: 'noopener noreferrer' }, icon('download'), t('card.download')) : null));
+    } catch (_) {
+      fill(container, h('p', { class: 'form-error' }, t('detail.error')));
+    }
+  }
+
+  function renderHistoryPanel(detail) {
+    const history = detail.history || [];
+    if (!history.length) {
+      fill($('#panel-history'), h('p', { class: 'empty' }, t('history.empty')));
+      return;
+    }
+    fill($('#panel-history'), h('div', { class: 'history-list' }, history.map((item) => {
+      const body = h('div', { class: 'history-item__body', hidden: true });
+      const button = h('button', { type: 'button', 'aria-expanded': 'false' },
+        item.verdict ? verdictIcon(item.verdict) : h('span', { class: 'vicon vicon--none' }, icon('pause', 2.6)),
+        h('span', { class: 'history-item__main' },
+          h('span', { class: 'history-item__ver' }, item.version),
+          h('span', { class: 'history-item__sub' }, item.headline || localizeChannel(item.channel))),
+        h('span', { class: 'history-item__date' }, formatDate(item.date)));
+      button.addEventListener('click', () => toggleHistoryItem(detail.vendor, item, body, button));
+      return h('div', { class: 'history-item' }, button, body);
+    })));
+  }
+
+  async function openDrawer(vendor) {
+    const card = state.overview?.drivers?.[vendor];
+    if (!card) return;
+    state.drawerVendor = vendor;
+    const drawer = $('#detail-drawer');
+    $('#drawer-mark').textContent = VENDORS[vendor].mark;
+    $('#drawer-title').textContent = VENDORS[vendor].name;
+    $('#drawer-sub').textContent = t('detail.sub', { version: card.version, date: relativeDay(card.release_date) });
+    selectTab('summary');
+    ['summary', 'evidence', 'history'].forEach((p) => $(`#panel-${p}`).replaceChildren(h('p', { class: 'tech' }, t('detail.loading'))));
+    if (!drawer.open) drawer.showModal();
+    history.replaceState(null, '', `#${vendor}`);
+
+    const cacheKey = `${vendor}:${I18N.getLang()}:${state.overview.last_updated}`;
+    try {
+      let detail = state.detailCache.get(cacheKey);
+      if (!detail) {
+        detail = await getJson(`/vendor/${encodeURIComponent(vendor)}?lang=${lang()}`);
+        state.detailCache.set(cacheKey, detail);
+      }
+      if (state.drawerVendor !== vendor) return;
+      renderSummaryPanel(detail);
+      renderEvidencePanel(detail);
+      renderHistoryPanel(detail);
+    } catch (_) {
+      fill($('#panel-summary'), h('p', { class: 'form-error' }, t('detail.error')),
+        h('button', { class: 'btn btn--secondary', type: 'button', onclick: () => openDrawer(vendor) }, t('common.retry')));
+    }
+  }
+
+  function closeDrawer() {
+    state.drawerVendor = null;
+    const drawer = $('#detail-drawer');
+    if (drawer.open) drawer.close();
+    if (location.hash && VENDORS[location.hash.slice(1)]) history.replaceState(null, '', location.pathname + location.search);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Theme
+  // ---------------------------------------------------------------------------
+  const THEME_CYCLE = ['system', 'light', 'dark'];
+  const THEME_ICON = { system: 'monitor', light: 'sun', dark: 'moon' };
+  const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
+
+  function themePref() {
+    try {
+      const saved = localStorage.getItem(THEME_KEY);
+      return THEME_CYCLE.includes(saved) ? saved : 'system';
+    } catch (_) {
+      return 'system';
+    }
+  }
+
+  function applyTheme(pref) {
+    const dark = pref === 'dark' || (pref === 'system' && darkQuery.matches);
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    const button = $('#theme-toggle');
+    fill(button, icon(THEME_ICON[pref]));
+    button.setAttribute('aria-label', `${t('header.theme')}: ${t(`theme.${pref}`)}`);
+    button.title = t(`theme.${pref}`);
+  }
+
+  function initTheme() {
+    applyTheme(themePref());
+    $('#theme-toggle').addEventListener('click', () => {
+      const next = THEME_CYCLE[(THEME_CYCLE.indexOf(themePref()) + 1) % THEME_CYCLE.length];
+      try { localStorage.setItem(THEME_KEY, next); } catch (_) { /* ignore */ }
       applyTheme(next);
     });
+    darkQuery.addEventListener('change', () => { if (themePref() === 'system') applyTheme('system'); });
   }
-  const mq = matchMedia('(prefers-color-scheme: light)');
-  mq.addEventListener('change', () => {
-    const currentPref = localStorage.getItem('driveradar-theme') || 'system';
-    if (currentPref === 'system') applyTheme('system');
-  });
-}
 
-function initLanguage() {
-  I18N.applyStatic();
-  const select = $('#lang-select');
-  if (!select) return;
-  select.value = I18N.getLang();
-  select.addEventListener('change', (event) => {
-    I18N.setLang(event.target.value);
-    I18N.applyStatic();
-    setNotificationState();
-    if (latestData) renderAll(latestData);
-    if (openDialogContext && $('#history-dialog')?.open) {
-      const freshItem = findHistoryItem(openDialogContext.vendor, openDialogContext.item?.version) || openDialogContext.item;
-      openHistoryDetails(openDialogContext.vendor, freshItem, openDialogContext.index);
+  // ---------------------------------------------------------------------------
+  // Browser notifications
+  // ---------------------------------------------------------------------------
+  const notifySupported = () => window.isSecureContext && 'Notification' in window && 'serviceWorker' in navigator;
+  let swRegistration = null;
+
+  function readJson(key, fallback) {
+    try { return JSON.parse(localStorage.getItem(key)) ?? fallback; } catch (_) { return fallback; }
+  }
+
+  function writeJson(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (_) { /* ignore */ }
+  }
+
+  function notifyPrefs() {
+    const prefs = readJson(PREFS_KEY, null);
+    const categories = Array.isArray(prefs?.categories) ? prefs.categories.filter((c) => NOTIFY_CATEGORIES.includes(c)) : [...NOTIFY_CATEGORIES];
+    return { enabled: Boolean(prefs?.enabled), categories };
+  }
+
+  function notificationsActive() {
+    return notifySupported() && notifyPrefs().enabled && Notification.permission === 'granted';
+  }
+
+  function renderNotifyButton() {
+    const button = $('#notify-button');
+    fill(button, icon('bell'));
+    button.classList.toggle('btn--primary', notificationsActive());
+    button.classList.toggle('btn--ghost', !notificationsActive());
+  }
+
+  async function showNotification(title, body, tag) {
+    const options = { body, tag, icon: '/driveradar/static/brand/icon-192.png', badge: '/driveradar/static/brand/favicon-32.png', data: { url: '/driveradar/' } };
+    try {
+      if (swRegistration) await swRegistration.showNotification(title, options);
+      else new Notification(title, options);
+    } catch (_) { /* notification blocked */ }
+  }
+
+  function snapshotOf(data) {
+    const drivers = {};
+    ORDER.forEach((vendor) => {
+      const card = data.drivers?.[vendor];
+      if (card) drivers[vendor] = { version: card.version, verdict: card.decision.verdict };
+    });
+    return { drivers, alerts: (data.security_alerts || []).map((a) => a.id).filter(Boolean).slice(0, 60) };
+  }
+
+  async function detectChanges(data) {
+    const previous = readJson(SEEN_KEY, null);
+    const current = snapshotOf(data);
+    writeJson(SEEN_KEY, current);
+    if (!previous || !notificationsActive()) return;
+    const { categories } = notifyPrefs();
+    const severity = { install: 0, observe: 1, wait: 2, avoid: 3 };
+    for (const vendor of ORDER) {
+      const now = current.drivers[vendor];
+      const before = previous.drivers?.[vendor];
+      if (!now || !before || !categories.includes(vendor)) continue;
+      const card = data.drivers[vendor];
+      if (now.version !== before.version) {
+        await showNotification(t('notif.newRelease', { vendor: VENDORS[vendor].name, version: now.version }), `${verdictLabel(card.decision)} — ${reasonText(card.decision)}`, `release-${vendor}`);
+      } else if (severity[now.verdict] > severity[before.verdict] && severity[now.verdict] >= 2) {
+        await showNotification(t('notif.escalation', { vendor: VENDORS[vendor].name, version: now.version }), t('notif.escalationBody', { verdict: verdictLabel(card.decision) }), `verdict-${vendor}`);
+      }
     }
-  });
-}
+    if (categories.includes('vulnerabilities')) {
+      const seen = new Set(previous.alerts || []);
+      const fresh = (data.security_alerts || []).filter((a) => a.id && !seen.has(a.id) && ['critical', 'high'].includes(a.severity));
+      for (const alert of fresh.slice(0, 3)) await showNotification(t('notif.alert'), alert.title, `alert-${alert.id}`);
+    }
+  }
 
-document.addEventListener('DOMContentLoaded', () => {
-  initLanguage();
-  initTheme();
-  initNotifications();
-  $('#refresh-button').addEventListener('click', () => loadData(true));
-  $('#history-search').addEventListener('input', (event) => {
-    historySearchQuery = event.target.value || '';
-    if (latestData) renderHistory(latestData.history || {});
+  function renderNotifyForm() {
+    const prefs = notifyPrefs();
+    $('#notify-enabled').checked = prefs.enabled && (!notifySupported() || Notification.permission !== 'denied');
+    fill($('#notify-categories'), ...NOTIFY_CATEGORIES.map((cat) =>
+      h('label', { class: 'toggle-row' },
+        h('span', null, h('strong', null, cat === 'vulnerabilities' ? t('notify.cat.vulnerabilities') : VENDORS[cat].name)),
+        h('input', { class: 'switch', type: 'checkbox', name: 'notify-category', value: cat, checked: prefs.categories.includes(cat) }))));
+    const error = $('#notify-error');
+    error.hidden = true;
+    if (!notifySupported()) { error.textContent = t('notify.unsupported'); error.hidden = false; }
+    else if (Notification.permission === 'denied') { error.textContent = t('notify.denied'); error.hidden = false; }
+  }
+
+  async function saveNotifyForm(event) {
+    event.preventDefault();
+    const error = $('#notify-error');
+    let enabled = $('#notify-enabled').checked;
+    const categories = [...document.querySelectorAll('[name="notify-category"]:checked')].map((el) => el.value);
+    if (enabled && !notifySupported()) {
+      error.textContent = t('notify.unsupported'); error.hidden = false; return;
+    }
+    if (enabled && Notification.permission !== 'granted') {
+      const permission = await Notification.requestPermission();
+      if (permission !== 'granted') {
+        enabled = false;
+        error.textContent = t('notify.denied'); error.hidden = false;
+      }
+    }
+    writeJson(PREFS_KEY, { enabled, categories });
+    if (state.overview) writeJson(SEEN_KEY, snapshotOf(state.overview));
+    renderNotifyButton();
+    if (enabled) {
+      $('#notify-dialog').close();
+      await showNotification('DriveRadar', t('notify.enabledToast'), 'driveradar-enabled');
+      toast(t('notify.saved'));
+    } else if (error.hidden) {
+      $('#notify-dialog').close();
+      toast(t('notify.saved'));
+    }
+  }
+
+  async function initNotifications() {
+    if (notifySupported()) {
+      try {
+        swRegistration = await navigator.serviceWorker.register('/driveradar/service-worker.js', { scope: '/driveradar/' });
+      } catch (_) { swRegistration = null; }
+    }
+    renderNotifyButton();
+    $('#notify-button').addEventListener('click', () => { renderNotifyForm(); $('#notify-dialog').showModal(); });
+    $('#notify-close').addEventListener('click', () => $('#notify-dialog').close());
+    $('#notify-form').addEventListener('submit', saveNotifyForm);
+  }
+
+  // ---------------------------------------------------------------------------
+  // Load / render cycle
+  // ---------------------------------------------------------------------------
+  function renderAll() {
+    renderStatus();
+    renderSummary();
+    renderCards();
+    renderAlerts();
+    renderTrustRow();
+    renderLegend();
+    if (state.sources) renderSources();
+  }
+
+  function scheduleRefresh(delay) {
+    clearTimeout(state.refreshTimer);
+    state.refreshTimer = setTimeout(loadOverview, delay);
+  }
+
+  async function loadOverview() {
+    const errorBox = $('#error-box');
+    try {
+      const data = await getJson(`/overview?lang=${lang()}`);
+      const changed = !state.overview || state.overview.last_updated !== data.last_updated;
+      state.overview = data;
+      state.lastLoadedAt = Date.now();
+      state.retryDelay = 30000;
+      if (changed) state.detailCache.clear();
+      errorBox.hidden = true;
+      renderAll();
+      detectChanges(data);
+      scheduleRefresh(REFRESH_MS);
+    } catch (_) {
+      renderStatus('error');
+      if (!state.overview) {
+        fill(errorBox, icon('alert'), h('span', null, t('status.error')));
+        errorBox.hidden = false;
+      }
+      scheduleRefresh(state.retryDelay);
+      state.retryDelay = Math.min(state.retryDelay * 2, REFRESH_MS);
+    }
+  }
+
+  function initLanguage() {
+    const select = $('#lang-select');
+    select.value = I18N.getLang();
+    select.addEventListener('change', async (event) => {
+      I18N.setLang(event.target.value);
+      I18N.applyStatic();
+      applyTheme(themePref());
+      state.detailCache.clear();
+      renderLegend();
+      renderSkeletons();
+      await loadOverview();
+      if (state.drawerVendor) openDrawer(state.drawerVendor);
+    });
+  }
+
+  function initDrawer() {
+    const drawer = $('#detail-drawer');
+    fill($('#drawer-close'), icon('x'));
+    fill($('#notify-close'), icon('x'));
+    $('#drawer-close').addEventListener('click', closeDrawer);
+    drawer.addEventListener('close', () => { state.drawerVendor = null; });
+    drawer.addEventListener('click', (event) => { if (event.target === drawer) closeDrawer(); });
+    $('#notify-dialog').addEventListener('click', (event) => { if (event.target === $('#notify-dialog')) $('#notify-dialog').close(); });
+    document.querySelectorAll('#detail-drawer .tab').forEach((tab) => tab.addEventListener('click', () => selectTab(tab.dataset.tab)));
+    $('#detail-drawer .tabs').addEventListener('keydown', (event) => {
+      if (!['ArrowLeft', 'ArrowRight'].includes(event.key)) return;
+      const tabs = [...document.querySelectorAll('#detail-drawer .tab')];
+      const index = tabs.findIndex((tab) => tab.getAttribute('aria-selected') === 'true');
+      const next = tabs[(index + (event.key === 'ArrowRight' ? 1 : tabs.length - 1)) % tabs.length];
+      selectTab(next.dataset.tab);
+      next.focus();
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', async () => {
+    I18N.applyStatic();
+    initTheme();
+    initLanguage();
+    initDrawer();
+    renderLegend();
+    renderSkeletons();
+    $('#sources-disclosure').addEventListener('toggle', (event) => { if (event.target.open) loadSources(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && Date.now() - state.lastLoadedAt > REFRESH_MS) loadOverview();
+    });
+    initNotifications();
+    await loadOverview();
+    window.DriveRadarVotes?.refreshSession();
+    const deepLink = location.hash.slice(1);
+    if (VENDORS[deepLink] && state.overview?.drivers?.[deepLink]) openDrawer(deepLink);
   });
-  $('#source-search').addEventListener('input', (event) => {
-    sourceSearchQuery = event.target.value || '';
-    if (latestData) renderSources(latestData.source_audit || {});
-  });
-  $('#history-dialog-close').addEventListener('click', () => $('#history-dialog').close());
-  $('#history-dialog').addEventListener('click', (event) => {
-    if (event.target === $('#history-dialog')) $('#history-dialog').close();
-  });
-  $('#history-dialog').addEventListener('close', () => {
-    openDialogContext = null;
-  });
-  loadData();
-  window.setInterval(() => loadData(false), 60_000);
-});
+})();
